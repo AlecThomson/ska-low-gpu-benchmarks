@@ -68,7 +68,9 @@ builds the images and pushes them to `ghcr.io`. It runs in three stages:
 (`…/cache:<stage>-<cluster>`). A run therefore rebuilds only the stages whose
 Dockerfile lines or source refs changed. A run with no changes takes minutes;
 a run that changes only `DP3` recompiles DP3 alone. Pull requests build and
-test from main's cache, plus their own cache scope, and push no images.
+test from main's cache, plus their own cache scope, and push no images. The run
+on `main` after a merge also reads the merged pull request's cache, so it
+rebuilds nothing the pull request already built and just publishes.
 
 **When builds run:**
 - on pull requests and pushes to `main` that touch `containers/`,

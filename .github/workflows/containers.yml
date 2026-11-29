@@ -10,7 +10,9 @@ name: Containers
 # per image and cluster, in parallel, starting from the base's cache). Every
 # stage's result is kept in a registry build cache, so a run rebuilds only the
 # stages whose recipe or source ref changed; an unchanged run takes minutes.
-# Pull requests write their own cache (read before main's) and push no images.
+# Pull requests write their own cache (read before main's) and push no images;
+# the run on main after a merge also reads the merged pull request's cache, so
+# it rebuilds nothing that the pull request already built and only publishes.
 
 on:
   pull_request:
@@ -34,6 +36,9 @@ on:
       clusters:
         description: "Clusters (space-separated): cpu gpu"
         default: "cpu gpu"
+      cache_from:
+        description: "Extra build cache scope to read, e.g. pr-14 (optional)"
+        default: ""
 
 concurrency:
   group: containers-${{ github.ref }}
@@ -71,17 +76,30 @@ jobs:
 
   plan:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       clusters: ${{ steps.m.outputs.clusters }}
       images: ${{ steps.m.outputs.images }}
+      cache_from: ${{ steps.m.outputs.cache_from }}
     steps:
       - id: m
         env:
           IMAGES: ${{ inputs.images || 'oskar astron hyperdrive python' }}
           CLUSTERS: ${{ inputs.clusters || 'cpu gpu' }}
+          CACHE_FROM: ${{ inputs.cache_from }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "images=$(jq -cn --arg s "${IMAGES}" '$s | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
           echo "clusters=$(jq -cn --arg s "${CLUSTERS}" '$s | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+          # A push to main that merged a pull request reads that PR's build cache.
+          if [[ -z "${CACHE_FROM}" && "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            pr=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '.[0].number // empty' || true)
+            if [[ -n "${pr}" ]]; then CACHE_FROM="pr-${pr}"; fi
+          fi
+          echo "cache_from=${CACHE_FROM}" >> "$GITHUB_OUTPUT"
+          echo "Extra cache scope: ${CACHE_FROM:-none}"
 
   base:
     needs: plan
@@ -97,6 +115,7 @@ jobs:
       packages: write
     env:
       CLUSTER: ${{ matrix.cluster }}
+      CACHE_FROM_SCOPE: ${{ needs.plan.outputs.cache_from }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space
@@ -132,6 +151,7 @@ jobs:
     env:
       CLUSTER: ${{ matrix.cluster }}
       IMAGE: ${{ matrix.image }}
+      CACHE_FROM_SCOPE: ${{ needs.plan.outputs.cache_from }}
     steps:
       - uses: actions/checkout@v4
       - name: Free disk space

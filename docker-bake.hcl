@@ -104,6 +104,9 @@ variable "CACHE_PUSH" { default = false }
 # Empty: main's cache. Set (e.g. "pr-12") to write a separate cache that is
 # read before main's, so a branch never overwrites main's cache.
 variable "CACHE_SCOPE" { default = "" }
+# Another scope to read (never written), e.g. the merged pull request's
+# "pr-12" for the run on main after a merge, so it reuses that PR's build.
+variable "CACHE_FROM_SCOPE" { default = "" }
 
 # Commit recorded in the images (set by CI for published images)
 variable "REVISION" { default = "" }
@@ -119,6 +122,7 @@ function "cache_from" {
   params = [name]
   result = CACHE_REF == "" ? [] : concat(
     CACHE_SCOPE == "" ? [] : ["type=registry,ref=${CACHE_REF}:${name}-${CLUSTER}-${CACHE_SCOPE}"],
+    CACHE_FROM_SCOPE == "" ? [] : ["type=registry,ref=${CACHE_REF}:${name}-${CLUSTER}-${CACHE_FROM_SCOPE}"],
     ["type=registry,ref=${CACHE_REF}:${name}-${CLUSTER}"],
   )
 }
