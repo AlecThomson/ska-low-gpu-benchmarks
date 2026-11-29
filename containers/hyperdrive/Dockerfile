@@ -14,7 +14,8 @@ ARG CUDA_ARCH
 COPY --from=hyperdrive-src / /src/hyperdrive
 WORKDIR /src/hyperdrive
 # - EveryBeam's telescope.h includes checkavx.h, so the C++ shim gets the same
-#   -march as the library (EVERYBEAM_CXXFLAGS).
+#   -march as the library, and its headers include aocommon, from EveryBeam's
+#   own submodule (EVERYBEAM_CXXFLAGS).
 # - With an explicit --target, RUSTFLAGS apply to hyperdrive itself but not to
 #   build scripts, which run on the build machine (whose CPU may differ).
 # - Bundled HDF5 and cfitsio keep default flags: they run small programs while
@@ -26,7 +27,7 @@ RUN test -n "${MARCH}" \
         features="cuda,${features}"; \
         export HYPERDRIVE_CUDA_COMPUTE="${CUDA_ARCH%%;*}" HYPERBEAM_CUDA_COMPUTE="${CUDA_ARCH%%;*}"; \
     fi \
- && EVERYBEAM_DIR=/opt/everybeam CASACORE_DIR=/opt/casacore EVERYBEAM_CXXFLAGS="-march=${MARCH}" \
+ && EVERYBEAM_DIR=/opt/everybeam CASACORE_DIR=/opt/casacore EVERYBEAM_CXXFLAGS="-march=${MARCH} -isystem /opt/everybeam/aocommon/include" \
     RUSTFLAGS="-C target-cpu=${MARCH}" CARGO_TARGET_DIR=/tmp/target \
     cargo install --locked --path . --features "${features}" --root /opt/hyperdrive \
         --target x86_64-unknown-linux-gnu \

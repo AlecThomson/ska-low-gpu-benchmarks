@@ -163,14 +163,17 @@ RUN cmake -S /src/casacore -B /tmp/casacore -G Ninja \
 # Its Python module goes to /opt/everybeam/python (the python image adds it to
 # its venv). It downloads ska-sdp-func at configure time. Its public headers
 # include aocommon, which it doesn't install, so copy its own submodule (the
-# same commit) for hyperdrive's EveryBeam shim.
+# same commit) for hyperdrive's EveryBeam shim -- into a directory of its own,
+# NOT include/: DP3 and WSClean bring newer aocommon versions, which an older
+# copy on EveryBeam's public include path would shadow.
 ARG MARCH
 COPY --from=everybeam-src / /src/everybeam
 RUN cmake-install /src/everybeam /opt/everybeam \
         -DBUILD_WITH_PYTHON=ON \
         -DPython3_EXECUTABLE=/usr/bin/python3 \
         -DPython3_LIBRARY_DIR=/opt/everybeam/python \
- && cp -r /src/everybeam/external/aocommon/include/aocommon /opt/everybeam/include/ \
+ && mkdir -p /opt/everybeam/aocommon/include \
+ && cp -r /src/everybeam/external/aocommon/include/aocommon /opt/everybeam/aocommon/include/ \
  && test -f /opt/everybeam/include/EveryBeam/load.h \
  && register-libs
 
