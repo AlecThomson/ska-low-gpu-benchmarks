@@ -11,6 +11,17 @@ ARG MARCH
 ARG GPU
 ARG CUDA_ARCH
 RUN test -n "${MARCH}" && test -n "${GPU}"
+# IDG's executables (always built) and DP3 link libraries that need the GPU
+# driver's libcuda.so.1 and libnvidia-ml.so.1, which only exist at run time
+# (Apptainer's --nv brings them from the host). The CUDA image has link-time
+# stubs; expose them under the driver's names for the linker only. This stage
+# is never published.
+RUN if [[ "${GPU}" == cuda ]]; then \
+        mkdir -p /usr/local/lib/cuda-stubs \
+     && ln -s /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/lib/cuda-stubs/libcuda.so.1 \
+     && ln -s /usr/local/cuda/lib64/stubs/libnvidia-ml.so /usr/local/lib/cuda-stubs/libnvidia-ml.so.1; \
+    fi
+ENV LDFLAGS="-Wl,-rpath-link,/usr/local/lib/cuda-stubs"
 
 # AOFlagger and IDG don't depend on each other, so they build at the same time;
 # each stage is rebuilt only when its own source (or the core) changes.
