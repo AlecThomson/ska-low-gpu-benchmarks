@@ -40,10 +40,15 @@ COPY --from=aoflagger /opt/astron /opt/astron
 COPY --from=idg /opt/astron /opt/astron
 COPY --from=dp3-src / /src/dp3
 # DP3 master's CUDA solver doesn't compile (see the patch's header).
+# BUILD_SHARED_LIBS=OFF: DP3's CUDA build fetches cudawrappers, which turns it
+# on, and TrigDx (fetched by DP3's predict submodule, library type unset) then
+# becomes a shared library that nothing installs. Off, it is linked into
+# libDP3 (declared SHARED itself) as in the CPU build.
 COPY dp3-cuda-solver.patch /src/
 RUN patch -p1 -d /src/dp3 < /src/dp3-cuda-solver.patch \
  && cuda=OFF && if [[ "${GPU}" == cuda ]]; then cuda=ON; fi \
- && cmake-install /src/dp3 /opt/astron "-DBUILD_WITH_CUDA=${cuda}"
+ && cmake-install /src/dp3 /opt/astron "-DBUILD_WITH_CUDA=${cuda}" \
+        -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 
 # WSClean uses IDG and EveryBeam (not DP3), so it builds beside DP3.
 FROM deps AS wsclean
