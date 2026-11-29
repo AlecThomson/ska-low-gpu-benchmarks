@@ -39,8 +39,11 @@ FROM deps AS dp3
 COPY --from=aoflagger /opt/astron /opt/astron
 COPY --from=idg /opt/astron /opt/astron
 COPY --from=dp3-src / /src/dp3
-RUN cuda=OFF; [[ "${GPU}" == cuda ]] && cuda=ON; \
-    cmake-install /src/dp3 /opt/astron -DBUILD_WITH_CUDA=${cuda}
+# DP3 master's CUDA solver doesn't compile (see the patch's header).
+COPY dp3-cuda-solver.patch /src/
+RUN patch -p1 -d /src/dp3 < /src/dp3-cuda-solver.patch \
+ && cuda=OFF && if [[ "${GPU}" == cuda ]]; then cuda=ON; fi \
+ && cmake-install /src/dp3 /opt/astron "-DBUILD_WITH_CUDA=${cuda}"
 
 # WSClean uses IDG and EveryBeam (not DP3), so it builds beside DP3.
 FROM deps AS wsclean

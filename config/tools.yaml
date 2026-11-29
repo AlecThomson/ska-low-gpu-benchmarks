@@ -156,3 +156,6 @@ calibration:
   solution_interval_timesteps: 8   # matches observation.yaml corruption interval
   dp3_solver: directioniterative   # the solver DP3 has a CUDA version of (usegpu=true)
   mode: fulljones
+  # DP3's CUDA solver is diagonal-only (IterativeDiagonalSolverCuda), so DP3's
+  # GPU runs use this mode; recorded as params.solve_mode in every row.
+  dp3_gpu_mode: diagonal

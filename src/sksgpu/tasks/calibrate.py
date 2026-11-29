@@ -4,7 +4,10 @@ Pairs (same MS, same sky model file with exactly n_src components, same
 solution interval, iteration limits and beam model):
 
     dp3         DDECal, CPU solver           (beam via EveryBeam)
-    dp3         DDECal, CUDA solver (usegpu) (predict + beam still on CPU)
+    dp3         DDECal, CUDA solver (usegpu) (predict + beam still on CPU). DP3's
+                only CUDA solver is the diagonal direction-iterative one, so GPU
+                runs use calibration.dp3_gpu_mode (default diagonal); the mode
+                is recorded in each row's params (solve_mode).
     hyperdrive  di-calibrate --cpu / GPU     (native SKA-Low beam via hyperbeam)
     hyperdrive-everybeam  di-calibrate with --beam-type everybeam (control: same
                 beam code as DP3, so differences are predict/solve, not beam)
@@ -31,6 +34,9 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
     beam = point["beam"]
     names = beam_names(cfg, beam)
     n = point["n_src"]
+    # DP3 has a CUDA version of the diagonal direction-iterative solver only:
+    # usegpu=true with another mode fails ("no GPU implementation").
+    mode = cal.get("dp3_gpu_mode", "diagonal") if device == "gpu" else cal.get("mode", "fulljones")
     argv = [
         "DP3",
         "msin={ms}",
@@ -39,7 +45,7 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
         "steps=[ddecal]",
         "numthreads={threads}",
         "ddecal.type=ddecal",
-        f"ddecal.mode={cal.get('mode', 'fulljones')}",
+        f"ddecal.mode={mode}",
         f"ddecal.sourcedb={{sky_dir}}/cal_{n}.skymodel",
         "ddecal.h5parm={out}/sols.h5",
         f"ddecal.solint={cal.get('solution_interval_timesteps', 8)}",
@@ -62,7 +68,7 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
         task=TASK,
         tool="dp3",
         device=device,
-        params=base_params(point, ds),
+        params={**base_params(point, ds), "solve_mode": mode},
         argv=argv,
         container="astron",
         dataset=ds.name,
