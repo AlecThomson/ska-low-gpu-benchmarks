@@ -66,7 +66,7 @@ fi
 
 # Source versions (keep in sync with config/tools.yaml `versions`).
 OSKAR_REF=${OSKAR_REF:-2.13.1}
-EVERYBEAM_REF=${EVERYBEAM_REF:-3db2ce94c3c167f335d5d31b0eb92784a4555802}
+EVERYBEAM_REF=${EVERYBEAM_REF:-ea7d3776e6abba4784062c946f8e324cdfd926a3}
 IDG_REF=${IDG_REF:-1.3.0}
 DP3_REF=${DP3_REF:-b44a22751c0b58d180debea120c9b0018947143e}
 WSCLEAN_REF=${WSCLEAN_REF:-v3.8}
@@ -86,6 +86,9 @@ if [[ -n "${CI:-}" ]]; then JOBS=${JOBS:-$(nproc)}; else JOBS=${JOBS:-8}; fi
 NICE=()
 [[ -z "${CI:-}" ]] && NICE=(nice -n 10)
 echo "target=$TARGET gpu=$GPU march=$MARCH ($MARCH_RESOLVED) cuda_arch=$CUDA_ARCH jobs=$JOBS -> $SIF_DIR"
+
+# %files paths in the definitions are relative to the repository root.
+cd "$HERE/.."
 
 for img in $IMAGES; do
   def=$img

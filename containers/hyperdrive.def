@@ -15,23 +15,35 @@ From: {{ BASE }}
     CUDA_ARCH=90
     HYPERDRIVE_REPO=https://github.com/AlecThomson/mwa_hyperdrive
     HYPERDRIVE_REF=0051b175e42b1fee8f31b3cbd997b55c52a78f85
+    CASACORE_REF=v3.8.2
+    EVERYBEAM_REF=ea7d3776e6abba4784062c946f8e324cdfd926a3
+
+%files
+    containers/scripts/casacore_everybeam.sh /opt/sksgpu/casacore_everybeam.sh
 
 %post
     set -eux
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl \
+    apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates curl casacore-data \
         pkg-config clang libclang-dev gfortran flex bison libfftw3-dev liblapack-dev libopenblas-dev \
         libboost-dev libboost-test-dev libboost-date-time-dev libboost-filesystem-dev \
         libboost-program-options-dev libboost-system-dev libgsl-dev libeigen3-dev \
         libcfitsio-dev libhdf5-dev wcslib-dev
     rm -rf /var/lib/apt/lists/*
+    # EveryBeam >= ea7d377 (gridded EEP) for the --beam-type everybeam control
+    # runs, instead of the 0.9.0 that the `everybeam-vendored` feature bundles.
+    CASACORE_REF={{ CASACORE_REF }} EVERYBEAM_REF={{ EVERYBEAM_REF }} MARCH={{ MARCH }} JOBS={{ JOBS }} \
+        bash /opt/sksgpu/casacore_everybeam.sh
     export CARGO_BUILD_JOBS={{ JOBS }} MAKEFLAGS=-j{{ JOBS }} CMAKE_BUILD_PARALLEL_LEVEL={{ JOBS }}
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
     . "$HOME/.cargo/env"
     git clone "{{ HYPERDRIVE_REPO }}" /src/hyperdrive
     cd /src/hyperdrive && git checkout "{{ HYPERDRIVE_REF }}"
-    FEATURES="everybeam-vendored,hdf5-static,cfitsio-static"
+    FEATURES="everybeam,hdf5-static,cfitsio-static"
+    # Link the EveryBeam/casacore built above. Its telescope.h includes
+    # checkavx.h, so the shim must use the same -march as the library.
+    export EVERYBEAM_DIR=/usr/local CASACORE_DIR=/usr/local EVERYBEAM_CXXFLAGS="-march={{ MARCH }}"
     if [ "{{ GPU }}" = "cuda" ]; then
         FEATURES="cuda,${FEATURES}"
         # hyperdrive/hyperbeam take a single compute capability, e.g. 90.
@@ -47,11 +59,12 @@ From: {{ BASE }}
         --target x86_64-unknown-linux-gnu
     COMMIT=$(git rev-parse HEAD)
     HB=$(grep -A2 'name = "mwa_hyperbeam"' Cargo.lock | grep source | head -1 | tr -d '"' | sed 's/source = //')
+    ldd /usr/local/bin/hyperdrive | grep -E "everybeam|casa_" || true
     cd / && rm -rf /src/hyperdrive "$HOME/.cargo/registry"
     cat > /opt/sksgpu-build.json <<EOF
 {"image": "{{ IMAGE }}", "gpu": "{{ GPU }}", "march": "{{ MARCH }}", "march_resolved": "{{ MARCH_RESOLVED }}",
  "cuda_arch": "{{ CUDA_ARCH }}", "rustflags": "${RUSTFLAGS}", "features": "${FEATURES}",
- "refs": {"hyperdrive": "${COMMIT}", "hyperbeam": "${HB}"},
+ "refs": {"hyperdrive": "${COMMIT}", "hyperbeam": "${HB}", "everybeam": "{{ EVERYBEAM_REF }}", "casacore": "{{ CASACORE_REF }}"},
  "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 EOF
 
