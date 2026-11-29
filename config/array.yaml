@@ -1,0 +1,59 @@
+# AA2 telescope + substation variants.
+#
+# Station positions and rotations come from ska-ost-array-config (LowSubArray).
+# AA2 there is 68 stations, all outside the core; substations restore short
+# baselines. Each *variant* below becomes one OSKAR telescope model and one
+# simulated Measurement Set, and is the "number of baselines" axis of the
+# parametric results.
+
+base:
+  subarray_type: AA2          # any LowSubArray subarray_type
+  exclude_stations: null      # comma-separated patterns, e.g. "N16-*"
+  add_stations: null
+
+station_layout:
+  # Real per-element layouts exist (ska-low-tmdata) only for some stations. Any
+  # other station uses this template layout, rotated to its own rotation angle.
+  fallback_template: S8-1
+  # Write OSKAR feed angles from the station rotation. OSKAR then writes the
+  # rotated COORDINATE_AXES to PHASED_ARRAY, which EveryBeam and hyperdrive use.
+  # `sksgpu check-ms --fix` rewrites ELEMENT_OFFSET from the true element
+  # positions (see simulate.py), so the beam tools see the same layout OSKAR used.
+  feed_angles: true
+
+substation_defaults:
+  # nearest: every element goes to its nearest substation centre (exclusive);
+  # radius:  elements within diameter/2 of a centre (may overlap / drop elements).
+  assignment: nearest
+  keep_parent: false          # true keeps the full station as well as its substations
+
+# Named array variants. `template` is a ska-ost-array-config substation template
+# (LOW_SUBSTATION_18M: 4 per station, LOW_SUBSTATION_12M: 9 per station) or null.
+variants:
+  # Smoke-test arrays: a handful of stations, one with and one without substations.
+  # A variant may override `base` (any LowSubArray arguments).
+  smoke:
+    base: {subarray_type: custom, custom_stations: "S8-1,S8-2,S9-1,N8-1,E8-1"}
+    substations:
+      template: LOW_SUBSTATION_18M
+      stations: ["S8-*"]                    # 3 full + 8 substations = 11 stations, 55 baselines
+  smoke_nosub:
+    base: {subarray_type: custom, custom_stations: "S8-1,S8-2,S9-1,N8-1,E8-1"}
+    substations: null                       # 5 stations, 10 baselines
+
+  aa2:
+    substations: null                       # 68 stations, 2278 baselines
+  aa2_sub18_s:
+    substations:
+      template: LOW_SUBSTATION_18M
+      stations: ["S8-*", "S9-*", "S10-*"]   # 16 stations -> 64 substations: 116 stations, 6670 baselines
+  aa2_sub12_s:
+    substations:
+      template: LOW_SUBSTATION_12M
+      stations: ["S8-*", "S9-*", "S10-*"]   # 16 stations -> 144 substations: 196 stations, 19110 baselines
+  aa2_sub18_all:
+    substations:
+      template: LOW_SUBSTATION_18M
+      stations: ["*"]                       # 272 substations, 36856 baselines
+
+reference_variant: aa2_sub18_s

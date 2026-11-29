@@ -1,0 +1,69 @@
+Bootstrap: docker
+From: {{ BASE }}
+
+# Python stack for the beam and kernel benchmarks:
+#   hyperbeam (ska-port, python + cuda) and its benches/ska_benchmark.py in /opt/mwa_hyperbeam,
+#   everybeam (Python bindings), python-casacore, h5py,
+#   ducc0 built from source for this CPU, ska-sdp-func (+ cupy) for the GPU gridder.
+
+%arguments
+    JOBS=8
+    BASE=nvidia/cuda:12.6.3-devel-ubuntu24.04
+    IMAGE=python
+    GPU=cuda
+    MARCH=native
+    MARCH_RESOLVED=native
+    CUDA_ARCH=90
+    HYPERBEAM_REPO=https://github.com/AlecThomson/mwa_hyperbeam
+    HYPERBEAM_REF=11368b9cce2b6df92795d5e95695b846492561ff
+    SDP_FUNC_REF=main
+    DUCC0_VERSION=0.42.0
+
+%environment
+    export PATH=/opt/venv/bin:$PATH
+
+%post
+    set -eux
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl \
+        python3-dev python3-venv libhdf5-dev pkg-config clang libeigen3-dev
+    rm -rf /var/lib/apt/lists/*
+    python3 -m venv /opt/venv
+    . /opt/venv/bin/activate
+    pip install --no-cache-dir -U pip wheel maturin numpy h5py python-casacore casadata everybeam pyyaml
+
+    # ducc0 from source with this CPU's instruction set (the PyPI wheel is generic).
+    # ducc0's "native" would mean the build machine; use explicit -march instead.
+    if [ "{{ MARCH }}" = "native" ]; then OPT=native-strip; else OPT=portable-strip; fi
+    DUCC0_OPTIMIZATION=${OPT} CFLAGS="-march={{ MARCH }}" CXXFLAGS="-march={{ MARCH }}" \
+        pip install --no-cache-dir --no-binary ducc0 "ducc0=={{ DUCC0_VERSION }}"
+
+    # hyperbeam with the SKA-Low models; keep the checkout for benches/ska_benchmark.py.
+    export CARGO_BUILD_JOBS={{ JOBS }} MAKEFLAGS=-j{{ JOBS }} CMAKE_BUILD_PARALLEL_LEVEL={{ JOBS }}
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    . "$HOME/.cargo/env"
+    git clone "{{ HYPERBEAM_REPO }}" /opt/mwa_hyperbeam
+    cd /opt/mwa_hyperbeam && git checkout "{{ HYPERBEAM_REF }}"
+    FEATURES="python,hdf5-static"
+    if [ "{{ GPU }}" = "cuda" ]; then
+        FEATURES="${FEATURES},cuda"
+        export HYPERBEAM_CUDA_COMPUTE=$(echo "{{ CUDA_ARCH }}" | cut -d';' -f1)
+        pip install --no-cache-dir cupy-cuda12x
+        # ska-sdp-func with its CUDA kernels (GPU w-stacking gridder).
+        CMAKE_ARGS="-DFIND_CUDA=ON -DCUDA_ARCH=$(echo "{{ CUDA_ARCH }}" | sed -E 's/([0-9])([0-9])/\1.\2/g')" \
+            pip install --no-cache-dir "git+https://gitlab.com/ska-telescope/sdp/ska-sdp-func.git@{{ SDP_FUNC_REF }}"
+    fi
+    RUSTFLAGS="-C target-cpu={{ MARCH }}" \
+        MATURIN_PEP517_ARGS="--features ${FEATURES} --target x86_64-unknown-linux-gnu" \
+        pip install --no-cache-dir /opt/mwa_hyperbeam
+    rm -rf "$HOME/.cargo/registry"
+    cat > /opt/sksgpu-build.json <<EOF
+{"image": "{{ IMAGE }}", "gpu": "{{ GPU }}", "march": "{{ MARCH }}", "march_resolved": "{{ MARCH_RESOLVED }}",
+ "cuda_arch": "{{ CUDA_ARCH }}", "ducc0_optimization": "${OPT}",
+ "refs": {"hyperbeam": "{{ HYPERBEAM_REF }}", "ska_sdp_func": "{{ SDP_FUNC_REF }}", "ducc0": "{{ DUCC0_VERSION }}"},
+ "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+
+%test
+    /opt/venv/bin/python -c "import mwa_hyperbeam, ducc0, casacore; print('ok')"

@@ -1,0 +1,57 @@
+Bootstrap: docker
+From: {{ BASE }}
+
+# hyperdrive (Alec Thomson's fork: native SKA-Low beams via hyperbeam ska-port,
+# plus the EveryBeam backend), built with -C target-cpu and CUDA (or CPU only).
+# HYPERDRIVE_REF selects the release build or the Phase-0b optimised branch.
+
+%arguments
+    JOBS=8
+    BASE=nvidia/cuda:12.6.3-devel-ubuntu24.04
+    IMAGE=hyperdrive
+    GPU=cuda
+    MARCH=native
+    MARCH_RESOLVED=native
+    CUDA_ARCH=90
+    HYPERDRIVE_REPO=https://github.com/AlecThomson/mwa_hyperdrive
+    HYPERDRIVE_REF=0051b175e42b1fee8f31b3cbd997b55c52a78f85
+
+%post
+    set -eux
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl \
+        pkg-config clang libclang-dev gfortran flex bison libfftw3-dev liblapack-dev libopenblas-dev \
+        libboost-dev libcfitsio-dev libhdf5-dev wcslib-dev
+    rm -rf /var/lib/apt/lists/*
+    export CARGO_BUILD_JOBS={{ JOBS }} MAKEFLAGS=-j{{ JOBS }} CMAKE_BUILD_PARALLEL_LEVEL={{ JOBS }}
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+    . "$HOME/.cargo/env"
+    git clone "{{ HYPERDRIVE_REPO }}" /src/hyperdrive
+    cd /src/hyperdrive && git checkout "{{ HYPERDRIVE_REF }}"
+    FEATURES="everybeam-vendored,hdf5-static,cfitsio-static"
+    if [ "{{ GPU }}" = "cuda" ]; then
+        FEATURES="cuda,${FEATURES}"
+        # hyperdrive/hyperbeam take a single compute capability, e.g. 90.
+        export HYPERDRIVE_CUDA_COMPUTE=$(echo "{{ CUDA_ARCH }}" | cut -d';' -f1)
+        export HYPERBEAM_CUDA_COMPUTE=${HYPERDRIVE_CUDA_COMPUTE}
+    fi
+    # With an explicit --target, RUSTFLAGS apply to hyperdrive itself but not to
+    # build scripts, which run on the build machine (whose CPU may differ).
+    # Bundled C dependencies (HDF5, cfitsio) keep default flags: they run small
+    # programs during their build and aren't hot paths.
+    export RUSTFLAGS="-C target-cpu={{ MARCH }}"
+    cargo install --locked --path . --features "${FEATURES}" --root /usr/local \
+        --target x86_64-unknown-linux-gnu
+    COMMIT=$(git rev-parse HEAD)
+    HB=$(grep -A2 'name = "mwa_hyperbeam"' Cargo.lock | grep source | head -1 | tr -d '"' | sed 's/source = //')
+    cd / && rm -rf /src/hyperdrive "$HOME/.cargo/registry"
+    cat > /opt/sksgpu-build.json <<EOF
+{"image": "{{ IMAGE }}", "gpu": "{{ GPU }}", "march": "{{ MARCH }}", "march_resolved": "{{ MARCH_RESOLVED }}",
+ "cuda_arch": "{{ CUDA_ARCH }}", "rustflags": "${RUSTFLAGS}", "features": "${FEATURES}",
+ "refs": {"hyperdrive": "${COMMIT}", "hyperbeam": "${HB}"},
+ "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+
+%test
+    hyperdrive --version

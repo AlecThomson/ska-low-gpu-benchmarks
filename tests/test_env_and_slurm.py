@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from sksgpu import slurm
+from sksgpu.config import Config, ConfigError, load_dotenv, optional_env, parse_dotenv
+
+
+def test_parse_dotenv(monkeypatch):
+    monkeypatch.setenv("SKSGPU_DATA", "$SKSGPU_DATA/me")
+    text = """
+# comment
+export SKSGPU_SLURM_ACCOUNT=abc123
+SKSGPU_SLURM_PARTITION_CPU=
+SKSGPU_SIF=$SKSGPU_DATA/sksgpu/sif   # trailing comment
+SKSGPU_BEAMDATA="${SKSGPU_DATA}/beam data"
+LITERAL='$NOT_EXPANDED'
+DERIVED=${SKSGPU_SIF}/x
+not a line
+"""
+    env = parse_dotenv(text)
+    assert env["SKSGPU_SLURM_ACCOUNT"] == "abc123"
+    assert env["SKSGPU_SLURM_PARTITION_CPU"] == ""
+    assert env["SKSGPU_SIF"] == "$SKSGPU_DATA/me/sksgpu/sif"
+    assert env["SKSGPU_BEAMDATA"] == "$SKSGPU_DATA/me/beam data"
+    assert env["LITERAL"] == "$NOT_EXPANDED"
+    assert env["DERIVED"] == "$SKSGPU_DATA/me/sksgpu/sif/x"
+
+
+def test_load_dotenv_shell_wins(tmp_path, monkeypatch):
+    f = tmp_path / ".env"
+    f.write_text("SKSGPU_TEST_A=from_file\nSKSGPU_TEST_B=from_file\n")
+    monkeypatch.setenv("SKSGPU_TEST_A", "from_shell")
+    monkeypatch.delenv("SKSGPU_TEST_B", raising=False)
+    load_dotenv(f)
+    assert os.environ["SKSGPU_TEST_A"] == "from_shell"
+    assert os.environ["SKSGPU_TEST_B"] == "from_file"
+    monkeypatch.delenv("SKSGPU_TEST_B")
+
+
+def test_config_load_with_env_file(tmp_path, monkeypatch):
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_SLURM_PARTITION_GPU"):
+        monkeypatch.delenv(k, raising=False)
+    f = tmp_path / "my.env"
+    f.write_text("SKSGPU_SLURM_ACCOUNT=proj42\nSKSGPU_SLURM_PARTITION_GPU=\n")
+    cfg = Config.load(env_file=f)
+    assert cfg.env_file == f
+    assert cfg.cluster["account"] == "proj42"
+    assert cfg.cluster["gpu"]["partition"] == "gpu"  # empty -> the default GPU partition
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_SLURM_PARTITION_GPU"):
+        os.environ.pop(k, None)
+
+
+def test_optional_env():
+    assert optional_env("${UNSET}") is None
+    assert optional_env("") is None
+    assert optional_env(None) is None
+    assert optional_env("gpuq") == "gpuq"
+
+
+def test_env_defaults_syntax(monkeypatch):
+    from sksgpu.config import expand_env
+
+    monkeypatch.delenv("ZZ_UNSET", raising=False)
+    monkeypatch.setenv("ZZ_EMPTY", "")
+    monkeypatch.setenv("ZZ_SET", "gpu")
+    assert expand_env("${ZZ_UNSET:-gpu}") == "gpu"
+    assert expand_env("${ZZ_EMPTY:-gpu}") == "gpu"
+    assert expand_env("${ZZ_SET:-gpu}") == "gpu"
+    assert expand_env("${ZZ_UNSET:-}") == ""
+    assert expand_env("${ZZ_UNSET}") == "${ZZ_UNSET}"
+    assert parse_dotenv("Q=${ZZ_UNSET:-express}")["Q"] == "express"
+
+
+def _acct(cfg, **cluster):
+    return cfg.with_overrides({"tools": {"cluster": {"account": "abc", **cluster}}})
+
+
+def test_default_partitions_and_shape(cfg, tmp_path, monkeypatch):
+    for k in ("SKSGPU_SLURM_PARTITION_CPU", "SKSGPU_SLURM_PARTITION_GPU", "SKSGPU_SLURM_QOS_SMALL"):
+        monkeypatch.delenv(k, raising=False)
+    c = _acct(Config.load())
+    cpu = slurm.render_job(c, slurm.array_job(c, "M", "cpu", tmp_path))
+    gpu = slurm.render_job(c, slurm.array_job(c, "M", "gpu", tmp_path))
+    assert "--partition" not in cpu  # cpu is the default
+    assert "#SBATCH --partition=gpu" in gpu
+    assert "--exclusive" not in cpu and "--exclusive" not in gpu
+    assert "#SBATCH --cpus-per-task=32" in cpu and "#SBATCH --cpus-per-task=32" in gpu
+    assert "--gres" not in cpu and "#SBATCH --gres=gpu:1" in gpu
+    assert "--qos" not in cpu  # tier M: no QOS by default
+    # Tier S and single jobs use the small QOS.
+    assert "#SBATCH --qos=express" in slurm.render_job(c, slurm.array_job(c, "S", "cpu", tmp_path))
+    smoke = slurm.single_job(c, "smoke", "gpu", "uv run sksgpu smoke", tmp_path)
+    text = slurm.render_job(c, smoke)
+    assert "#SBATCH --qos=express" in text and "#SBATCH --cpus-per-task=16" in text
+    assert "uv run sksgpu smoke" in text
+
+
+def test_exclusive_per_device_and_dependency(cfg, tmp_path):
+    c = _acct(cfg, cpu={"exclusive": True})
+    job = slurm.array_job(c, "M", "cpu", tmp_path)
+    job.dependency = "afterok:42"
+    text = slurm.render_job(c, job, code_dir=tmp_path / "code", env_setup="export X=1")
+    assert "#SBATCH --exclusive" in text
+    assert "#SBATCH --dependency=afterok:42" in text
+    assert f"cd {tmp_path / 'code'}" in text and "export X=1" in text
+    assert "--exclusive" not in slurm.render_job(c, slurm.array_job(c, "M", "gpu", tmp_path))
+
+
+def test_empty_account_refused(cfg, tmp_path):
+    c = cfg.with_overrides({"tools": {"cluster": {"account": ""}}})
+    with pytest.raises(ConfigError, match="account"):
+        slurm.render_job(c, slurm.array_job(c, "S", "cpu", tmp_path))
+
+
+def test_check_submit_host_names(cfg):
+    # One Slurm instance ("slurm"): names are null, so nothing is checked.
+    assert slurm.check_submit_host(cfg, "gpu", "slurm") is None
+    named = cfg.with_overrides({"tools": {"cluster": {"gpu": {"name": "gpu"}}}})
+    assert slurm.check_submit_host(named, "gpu", "gpu") is None
+    assert "gpu" in slurm.check_submit_host(named, "gpu", "slurm")
+
+
+def test_probe_parsing_and_mirror_decision(cfg, tmp_path, monkeypatch):
+    monkeypatch.setenv("SKSGPU_DATA", str(tmp_path))
+    c = cfg.with_overrides({"tools": {"storage": {"archive": str(tmp_path / "sksgpu")}}})
+    out = slurm.parse_probe("node: x\nrepo=no\nscratch=yes\ncpus=32\nlocaldir_free_gb=800\n")
+    assert out == {"repo": "no", "scratch": "yes", "cpus": "32", "localdir_free_gb": "800"}
+    assert not slurm.needs_mirror(c)  # no probe yet
+    path = slurm.probe_path(c)
+    path.parent.mkdir(parents=True)
+    import json
+
+    path.write_text(json.dumps({"gpu": {"repo": "no"}, "cpu": {"repo": "yes"}, "repo": str(slurm.REPO)}))
+    assert slurm.needs_mirror(c)
+    path.write_text(json.dumps({"gpu": {"repo": "yes"}, "cpu": {"repo": "yes"}, "repo": str(slurm.REPO)}))
+    assert not slurm.needs_mirror(c)
+    always = c.with_overrides({"tools": {"cluster": {"mirror_code": "always"}}})
+    assert slurm.needs_mirror(always)
+
+
+def test_mirror_code_copies_tracked_files(cfg, tmp_path, monkeypatch):
+    c = cfg.with_overrides({"tools": {"storage": {"archive": str(tmp_path / "sksgpu")}}})
+    dest, setup = slurm.mirror_code(c)
+    assert (dest / "pyproject.toml").exists()
+    assert (dest / "src" / "sksgpu" / "cli.py").exists()
+    assert not (dest / ".venv").exists()
+    assert "UV_CACHE_DIR" in setup and "uv sync" in setup
+
+
+def test_submit_all_dry_run(cfg, tmp_path, monkeypatch, capsys):
+    from sksgpu.cli import main
+
+    env = tmp_path / "t.env"
+    env.write_text(f"SKSGPU_SLURM_ACCOUNT=abc\nSKSGPU_DATA={tmp_path}$SKSGPU_DATA\nSKSGPU_LOCAL={tmp_path}/local\n")
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_SLURM_PARTITION_GPU", "SKSGPU_SLURM_QOS_SMALL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.delenv("SKSGPU_DATA", raising=False)
+    monkeypatch.delenv("SKSGPU_LOCAL", raising=False)
+    assert main(["--env-file", str(env), "submit", "--tier", "S", "--step", "all", "--dry-run"]) == 0
+    jobs = tmp_path / "data" / "sksgpu" / "results" / "S" / "jobs"
+    sim = (jobs / "sksgpu-sim-S.sbatch").read_text()
+    assert "#SBATCH --partition=gpu" in sim and "#SBATCH --qos=express" in sim
+    assert "sksgpu sim --tier S" in sim
+    assert "module load apptainer" in sim
+    assert ".venv/bin/sksgpu" in sim  # jobs call the venv directly; no uv needed on nodes
+    gpu = (jobs / "sksgpu-S-gpu.sbatch").read_text()
+    assert "#SBATCH --dependency=afterok:<sim job id>" in gpu
+    cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
+    assert "--partition" not in cpu and "--exclusive" not in cpu
+    assert main(["--env-file", str(env), "submit", "--step", "smoke", "--synthetic-sky", "--dry-run"]) == 0
+    assert "sksgpu smoke --synthetic-sky" in (jobs / "sksgpu-smoke.sbatch").read_text()
+
+
+def test_module_list_and_venv_check(cfg, tmp_path, monkeypatch):
+    assert slurm.module_list({"modules": "apptainer cuda/12.6"}) == ["apptainer", "cuda/12.6"]
+    assert slurm.module_list({"modules": ["apptainer"]}) == ["apptainer"]
+    assert slurm.module_list({"modules": "${UNSET}"}) == []
+    monkeypatch.delenv("SKSGPU_MODULES", raising=False)
+    assert slurm.module_list(Config.load().cluster) == ["apptainer"]
+    # venv check: missing venv, venv under $HOME, venv elsewhere.
+    home, work = tmp_path / "home", tmp_path / "work"
+    monkeypatch.setenv("HOME", str(home))
+    repo = work / "repo"
+    assert "uv sync" in slurm.venv_python_problem(repo)
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    (home / "py").mkdir(parents=True)
+    (home / "py" / "python3").write_text("")
+    (repo / ".venv" / "bin" / "python").symlink_to(home / "py" / "python3")
+    assert "UV_PYTHON_INSTALL_DIR" in slurm.venv_python_problem(repo)
+    (repo / ".venv" / "bin" / "python").unlink()
+    (work / "py").mkdir()
+    (work / "py" / "python3").write_text("")
+    (repo / ".venv" / "bin" / "python").symlink_to(work / "py" / "python3")
+    assert slurm.venv_python_problem(repo) is None
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_DATA", "SKSGPU_LOCAL"):
+        os.environ.pop(k, None)

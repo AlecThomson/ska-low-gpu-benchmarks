@@ -1,0 +1,45 @@
+# Local settings (account, paths): copy .env.example to .env
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# ---------------------------------------------------------------------------
+# RESTRICTED DATA: the pre-release GLEAM-X catalogue and anything derived from
+# it must never be committed. Keep it outside the repo where possible; these
+# patterns are a safety net.
+# ---------------------------------------------------------------------------
+data/
+catalogues/
+*gleamx*
+*GLEAMX*
+*GLEAM-X*
+*.osm
+*.skymodel
+srclist*.yaml
+srclist*.json
+
+# Simulation / benchmark working products (large)
+work/
+scratch/
+*.ms/
+*.MS/
+*.fits
+*.h5
+*.hdf5
+*.sif
+slurm-*.out
+
+# Raw per-run logs stay local; JSONL results + summaries are committed.
+results/logs/

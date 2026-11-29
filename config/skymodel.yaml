@@ -1,0 +1,48 @@
+# Sky model built from the pre-release GLEAM-X catalogue.
+#
+# RESTRICTED DATA: the catalogue is never committed, printed or opened outside
+# the cluster. Point `catalogue` at it there, e.g. with the SKSGPU_CATALOGUE
+# environment variable. Logs only ever record counts, flux totals and a checksum.
+#
+# Column names are placeholders until we fill in the real GLEAM-X schema.
+# Every key under `columns` maps an internal field to a catalogue column.
+# Optional fields can be null.
+
+catalogue: ${SKSGPU_CATALOGUE}
+format: fits                  # fits | votable | csv (anything astropy.table reads)
+hdu: 1
+
+columns:
+  name: Name                  # optional; generated if null
+  ra_deg: RAJ2000
+  dec_deg: DEJ2000
+  flux_jy: int_flux           # Stokes I at ref_freq_hz
+  ref_freq_hz: null           # column name, or null to use `ref_freq_hz` below
+  alpha: alpha                # spectral index (S ~ nu^alpha); null -> default_alpha
+  curvature: null             # curved power law: log S = log S0 + a x + q x^2, x = ln(nu/nu0)
+  major_arcsec: a             # Gaussian FWHM major; null -> point sources
+  minor_arcsec: b
+  pa_deg: pa
+  q_jy: null                  # optional polarisation
+  u_jy: null
+  v_jy: null
+
+units:
+  # Multiply catalogue values by these to get the internal units above.
+  flux: 1.0
+  major: 1.0
+  minor: 1.0
+
+ref_freq_hz: 200.0e+6
+default_alpha: -0.8
+# Treat Gaussians smaller than this as points (most calibration tools are faster with points).
+point_below_arcsec: 0.0
+
+selection:
+  # Region around the phase centre (degrees). Should comfortably cover the station beam.
+  radius_deg: 20.0
+  min_flux_jy: 0.0
+  # Simulation sky: everything that passes the cuts, up to this many components.
+  max_components_sim: 200000
+  # Calibration and predict models: the brightest N components. N is a sweep axis (sizes.yaml).
+  rank_by: intrinsic          # brightest by intrinsic flux (only option implemented so far)
