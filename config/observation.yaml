@@ -1,0 +1,52 @@
+# Simulated observation (OSKAR). Datasets are simulated at the largest size each
+# sweep needs, then smaller ones are cut from them with DP3 so every tool reads
+# exactly the same visibilities.
+
+phase_centre:
+  ra_deg: 0.0
+  dec_deg: -27.0              # near zenith at the SKA-Low site
+# The start time is chosen so the observation is centred on transit.
+date: "2027-06-01"
+centre_on_transit: true
+
+frequency:
+  start_hz: 140.0e+6           # bottom of the band; bandwidth comes from sizes.yaml
+
+# Averaging (channel width and integration time) is derived, not fixed: the
+# largest whole multiple of the native SKA-Low resolution (5.425 kHz, 0.849 s)
+# whose bandwidth and time smearing each stay below `max_amplitude_loss` for a
+# source at `field_radius_deg` on the array's longest baseline, at the top of
+# the band (see src/sksgpu/averaging.py). n_chan = bandwidth / channel width
+# and n_time = duration / integration then follow per array variant.
+# For AA2 (65 km) at 140 MHz this gives about 2 fine channels (~10.9 kHz) and 1 dump (0.85 s).
+averaging:
+  mode: smearing              # smearing | fixed
+  max_amplitude_loss: 0.01
+  field_radius_deg: beam_hwhm # or a number; beam_hwhm = 1.02 lambda/D / 2 at the top of the band
+  station_diameter_m: 38.0
+  max_channel_factor: null    # optional caps
+  max_time_factor: null
+  # Used only with mode: fixed
+  channel_width_hz: 10850.694
+  integration_s: 0.849346560
+
+polarisation: Full
+
+oskar:
+  double_precision: true
+  use_gpus: true
+  max_sources_per_chunk: 16384
+  # Element pattern used for the *simulation* (accuracy only, not timing):
+  # dipole | isotropic | feko_h5 (copies the FEKO h5 files into the telescope model).
+  element_pattern: dipole
+  normalise_beams_at_phase_centre: true
+
+corruption:
+  seed: 20271
+  # Per-station complex 2x2 Jones gains, constant over a solution interval.
+  gain_amp_sigma: 0.1
+  gain_phase_sigma_deg: 30.0
+  leakage_sigma: 0.02
+  solution_interval_timesteps: 8
+  # Thermal noise per visibility (Jy). 0 disables it.
+  noise_rms_jy: 0.5

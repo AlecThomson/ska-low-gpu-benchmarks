@@ -1,0 +1,111 @@
+# Problem sizes and sweeps.
+#
+# Every result is reported *parametrically*: runtime (and throughput) against
+# each axis, with the other axes held at `reference`. A sweep varies one axis at
+# a time around the reference point; `grid` sweeps (optional) vary two at once.
+#
+# Axes:
+#   array      -> n_station / n_baseline (config/array.yaml variants)
+#   bandwidth_hz, duration_s -> n_chan, n_time (via smearing-limited averaging,
+#                  observation.yaml) -> n_vis
+#   n_src      -> sky-model components in the predict/calibration model
+#   beam       -> none | analytic | eep-grid | eep-sph
+#   image_size -> pixels per side;  pixel_scale_arcsec, maxuv_lambda -> w-range / FoV
+#   epsilon    -> gridder accuracy
+
+tiers:
+  # Smoke test (`sksgpu smoke`): a tiny simulation and every task, with two
+  # points on a few axes so the sweep, fitting and report code runs too.
+  # It's meant to catch configuration, data-assumption and plumbing errors in
+  # minutes, not to measure anything.
+  S:
+    reference:
+      array: smoke
+      bandwidth_hz: 282118.0      # smoke array (11 km) averages to ~70.5 kHz -> 4 channels
+      duration_s: 27.2            # ~6.8 s integrations -> 4 timesteps
+      n_src: 10
+      beam: analytic
+      image_size: 256
+      pixel_scale_arcsec: 30.0
+      maxuv_lambda: null
+      epsilon: 1.0e-4
+      n_dir: 1000
+    sweeps:
+      calibrate:
+        array: [smoke_nosub, smoke]
+        n_src: [5, 10]
+        beam: [none, analytic, eep-grid, eep-sph]
+      predict:
+        n_src: [5, 10]
+      beam:
+        n_dir: [500, 1000]
+      imaging:
+        image_size: [128, 256]
+      imaging_aterm:
+        beam: [analytic]
+      kernels:
+        image_size: [128, 256]
+      io:
+        array: [smoke_nosub, smoke]
+
+  M:
+    reference: &ref_m
+      array: aa2_sub18_s
+      bandwidth_hz: 781250.0      # one coarse channel (~72 x 10.85 kHz at AA2)
+      duration_s: 120.0           # ~141 x 0.849 s
+      n_src: 1000
+      beam: analytic
+      image_size: 4096
+      pixel_scale_arcsec: 2.0
+      maxuv_lambda: null
+      epsilon: 1.0e-4
+      n_dir: 10000
+    sweeps:
+      calibrate:
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        bandwidth_hz: [195312.5, 781250.0, 3125000.0]
+        duration_s: [30.0, 120.0, 480.0]
+        n_src: [100, 300, 1000, 3000, 10000]
+        beam: [none, analytic, eep-grid, eep-sph]
+      predict:
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        bandwidth_hz: [195312.5, 781250.0, 3125000.0]
+        n_src: [100, 1000, 10000, 30000]
+        beam: [none, analytic, eep-grid, eep-sph]
+      beam:
+        n_dir: [1000, 10000, 100000]
+        beam: [analytic, eep-grid, eep-sph]
+      imaging:
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        duration_s: [30.0, 120.0, 480.0]
+        image_size: [1024, 2048, 4096, 8192]
+        pixel_scale_arcsec: [1.0, 2.0, 8.0]
+      imaging_aterm:
+        image_size: [1024, 2048, 4096]
+        beam: [analytic, eep-grid, eep-sph]
+      kernels:
+        duration_s: [30.0, 120.0, 480.0]
+        image_size: [1024, 2048, 4096, 8192]
+        epsilon: [1.0e-3, 1.0e-4, 1.0e-5]
+      io:
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        duration_s: [30.0, 120.0, 480.0]
+
+  L:
+    reference:
+      <<: *ref_m
+      bandwidth_hz: 3125000.0
+      duration_s: 480.0
+      n_src: 10000
+      image_size: 8192
+    sweeps:
+      calibrate:
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        n_src: [1000, 10000, 30000]
+      imaging:
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        image_size: [4096, 8192, 16384]
+
+# Repeats per measured point (after one untimed warm-up).
+repeats: 3
+warmup: 1

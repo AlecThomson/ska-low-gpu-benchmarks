@@ -1,0 +1,728 @@
+"""Command-line interface: ``sksgpu <command>``.
+
+Typical flow on CPU nodes/GPU nodes::
+
+    sksgpu preflight --tier S              # configs, env vars, containers, beam data, account
+    sksgpu smoke --synthetic-sky           # tiny end-to-end run inside an salloc on a GPU nodes GPU node
+    sksgpu arrays --tier M                 # telescope models
+    sksgpu sky --tier M                    # sky models from the catalogue (restricted data)
+    sksgpu sim --tier M                    # simulate + corrupt + check datasets (GPU job)
+    sksgpu submit --tier M                 # sbatch arrays: CPU runs on CPU nodes, GPU runs on GPU nodes
+    sksgpu collect --tier M && sksgpu report --tier M
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import shutil
+import sys
+from pathlib import Path
+
+from .config import Config, ConfigError, optional_env, unexpanded_vars
+
+log = logging.getLogger("sksgpu")
+REPO = Path(__file__).resolve().parents[2]
+
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+def archive(cfg: Config) -> Path:
+    a = cfg.storage.get("archive", "")
+    if unexpanded_vars(a):
+        raise ConfigError(f"storage.archive is not set ({a}); export the variables it uses")
+    return Path(a)
+
+
+def results_dir(cfg: Config, tier: str) -> Path:
+    r = cfg.storage.get("results") or str(REPO / "results")
+    if unexpanded_vars(r):
+        r = str(REPO / "results")
+    return Path(r) / tier
+
+
+def sky_dir(cfg: Config) -> Path:
+    return archive(cfg) / "skymodels"
+
+
+def telescope_dir(cfg: Config, variant: str) -> Path:
+    return archive(cfg) / "arrays" / f"{variant}.tm"
+
+
+def dataset_path(cfg: Config, name: str) -> Path:
+    return archive(cfg) / "datasets" / f"{name}.ms"
+
+
+def placeholders(cfg: Config, dataset: str | None, staged: Path | None) -> dict:
+    bd = cfg.tools.get("beam_data") or {}
+    return {
+        "ms": str(staged) if staged else "",
+        "gains_truth": str(archive(cfg) / "datasets" / f"{dataset}.gains.npz") if dataset else "",
+        "sky_dir": str(sky_dir(cfg)),
+        "feko_dir": bd.get("feko_dir", ""),
+        "eep_grid_file": bd.get("eep_grid_file", ""),
+        "repo": str(REPO),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+def cmd_preflight(cfg: Config, args) -> int:
+    """Check everything a run needs, without running anything heavy."""
+    from .planner import build_plan
+
+    problems, notes = [], []
+    try:
+        plan = build_plan(cfg, args.tier, device=args.device)
+        notes.append(f"plan: {plan.summary()}")
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"planning failed: {exc}")
+        plan = None
+    for key in ("archive", "fast", "results"):
+        v = cfg.storage.get(key, "")
+        if unexpanded_vars(v):
+            (notes if key == "results" else problems).append(
+                f"storage.{key} = {v}: unset {unexpanded_vars(v)}"
+            )
+    if args.submit and not optional_env(cfg.cluster.get("account")):
+        problems.append(
+            "cluster.account is not set: CPU nodes/GPU nodes need -A <account> (export SKSGPU_SLURM_ACCOUNT)"
+        )
+    containers = cfg.tools.get("containers") or {}
+    used = {s.container for s in plan.specs if s.container} if plan else set(containers)
+    used.add("oskar")
+    apptainer = (cfg.tools.get("apptainer") or {}).get("binary", "apptainer")
+    if containers and not shutil.which(apptainer):
+        problems.append(f"{apptainer} not on PATH (module load apptainer?)")
+    devs = ["cpu", "gpu"] if args.device in (None, "all") else [args.device]
+    for c in sorted(used):
+        entry = containers.get(c)
+        sifs = {d: (entry.get(d) if isinstance(entry, dict) else entry) for d in devs}
+        for d, sif in sifs.items():
+            if sif is None:
+                notes.append(f"container {c} ({d}): none (binary from PATH)")
+            elif unexpanded_vars(sif):
+                problems.append(f"container {c} ({d}): {sif} has unset variables")
+            elif not Path(sif).exists():
+                problems.append(f"container {c} ({d}): {sif} not found (containers/build.sh)")
+    bd = cfg.tools.get("beam_data") or {}
+    beams = {s.params.get("beam") for s in plan.specs} if plan else set()
+    for key, needed_for in (("eep_grid_file", "eep-grid"), ("feko_dir", "eep-sph")):
+        v = bd.get(key, "")
+        needed = needed_for in beams or (plan and any(s.task == "beam" for s in plan.specs))
+        if needed and (unexpanded_vars(v) or not Path(v).exists()):
+            problems.append(f"beam_data.{key} = {v} missing (needed for {needed_for})")
+    if not args.synthetic_sky:
+        from .skymodel import catalogue_colnames, check_columns
+
+        cat = cfg.skymodel.get("catalogue", "")
+        if unexpanded_vars(cat) or not Path(cat).exists():
+            problems.append(f"catalogue {cat} not found (export SKSGPU_CATALOGUE, or use --synthetic-sky)")
+        else:
+            try:
+                missing = check_columns(cfg.skymodel, catalogue_colnames(cfg.skymodel))
+                if missing:
+                    problems.append(f"catalogue lacks configured columns: {missing}")
+                else:
+                    notes.append("catalogue columns: all configured columns present")
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"could not read catalogue header: {exc}")
+    if args.device in (None, "all", "gpu") and not shutil.which("nvidia-smi"):
+        notes.append("nvidia-smi not found here: GPU runs need a GPU nodes GPU node")
+    notes.insert(0, f"env file: {cfg.env_file or 'none (using the shell environment)'}")
+    for dev in ("cpu", "gpu"):
+        part = optional_env((cfg.cluster.get(dev) or {}).get("partition"))
+        notes.append(f"slurm {dev} partition: {part or 'cluster default'}")
+    from .slurm import needs_mirror, probe_path, venv_python_problem
+
+    vp = venv_python_problem()
+    if vp:
+        problems.append(vp)
+
+    try:
+        if not probe_path(cfg).exists():
+            notes.append("run `sksgpu probe` once to check what the CPU/GPU nodes can see")
+        elif needs_mirror(cfg):
+            notes.append("compute nodes can't see this clone: `submit` will mirror the code to $SKSGPU_DATA")
+    except (KeyError, TypeError):
+        pass
+    for n in notes:
+        print(f"  note: {n}")
+    for p in problems:
+        print(f"  PROBLEM: {p}")
+    print("preflight:", "OK" if not problems else f"{len(problems)} problem(s)")
+    return 0 if not problems else 1
+
+
+def cmd_arrays(cfg: Config, args) -> int:
+    from .planner import build_plan
+    from .telescope import build_array, write_oskar_telescope
+
+    variants = args.variant or sorted(
+        {s.params["array"] for s in build_plan(cfg, args.tier).specs if "array" in s.params}
+    )
+    feed = (cfg.array.get("station_layout") or {}).get("feed_angles", True)
+    for v in variants:
+        model = build_array(cfg.array, v)
+        out = write_oskar_telescope(model, telescope_dir(cfg, v), feed_angles=feed)
+        if (cfg.observation.get("oskar") or {}).get("element_pattern") == "feko_h5":
+            from .simulate import link_feko_files
+
+            link_feko_files(Path(cfg.tools["beam_data"]["feko_dir"]), out)
+        print(json.dumps(model.summary()))
+    return 0
+
+
+def cmd_sky(cfg: Config, args) -> int:
+    from .planner import build_plan, required_sky_sizes
+    from .skymodel import brightest, load_catalogue, select_region, synthetic, write_all
+
+    sc = cfg.skymodel.get("selection") or {}
+    pc = cfg.observation["phase_centre"]
+    plan = build_plan(cfg, args.tier)
+    sizes = required_sky_sizes(plan)
+    if args.synthetic_sky:
+        n = max([int(sc.get("max_components_sim", 20000)) if args.tier != "S" else 500, *sizes])
+        sky = synthetic(n, pc["ra_deg"], pc["dec_deg"], float(sc.get("radius_deg", 20)))
+        meta = {"synthetic": True, **sky.stats()}
+    else:
+        sky, meta = load_catalogue(cfg.skymodel)
+        sky = select_region(
+            sky, pc["ra_deg"], pc["dec_deg"], float(sc.get("radius_deg", 20)), float(sc.get("min_flux_jy", 0))
+        )
+    sim = brightest(sky, int(sc.get("max_components_sim", 200000)))
+    out = sky_dir(cfg)
+    write_all(sim, out / "sim")
+    for n in sizes:
+        write_all(brightest(sky, n), out / f"cal_{n}")
+    meta.update(n_sim=len(sim), cal_sizes=sizes)
+    (out / "skymodel_meta.json").write_text(json.dumps(meta, indent=1))
+    print(f"sky models written to {out}: sim={len(sim)} components, cal sizes={sizes}")
+    if len(sky) < max(sizes, default=0):
+        print(f"  warning: only {len(sky)} components available; largest cal model is smaller than requested")
+    return 0
+
+
+def _oskar_ini_for(cfg, variant, bandwidth, duration, sky, ms, gpu, beam=None) -> str:
+    from .datasets import array_summary, resolve_dataset
+    from .simulate import oskar_settings, transit_start_time
+    from .telescope import itrf_to_geodetic
+
+    ds = resolve_dataset(cfg, {"array": variant, "bandwidth_hz": bandwidth, "duration_s": duration})
+    obs = dict(cfg.observation)
+    if beam == "none":
+        obs["oskar"] = {**(obs.get("oskar") or {}), "element_pattern": "isotropic"}
+    summ_path = telescope_dir(cfg, variant).with_suffix(".stations.json")
+    loc = json.loads(summ_path.read_text())["location_itrf_m"] if summ_path.exists() else None
+    if loc is None:
+        from .telescope import build_array
+
+        loc = build_array(cfg.array, variant).location_itrf_m
+    lon = itrf_to_geodetic(loc)[0]
+    start = transit_start_time(
+        obs["phase_centre"]["ra_deg"], lon, str(obs.get("date", "2027-06-01")), ds.duration_s
+    )
+    _ = array_summary  # noqa: F841 (kept for clarity: dataset sizes come from the array summary)
+    return oskar_settings(obs, ds, telescope_dir(cfg, variant), Path(sky), Path(ms), start, use_gpus=gpu)
+
+
+def cmd_oskar_ini(cfg: Config, args) -> int:
+    variant, bw, dur = args.dataset_params.split(":")
+    text = _oskar_ini_for(cfg, variant, float(bw), float(dur), args.sky, args.ms, args.gpu, args.beam)
+    Path(args.output).write_text(text)
+    return 0
+
+
+def cmd_sim(cfg: Config, args) -> int:
+    """Simulate, corrupt and check every dataset the tier needs (skips finished ones)."""
+    from .planner import build_plan
+    from .runner import RunContext, RunSpec, execute
+    from .simulate import check_ms, corrupt_ms, save_report
+    from .telescope import ArrayModel
+
+    plan = build_plan(cfg, args.tier, tasks=args.task)
+    rdir = results_dir(cfg, args.tier)
+    rdir.mkdir(parents=True, exist_ok=True)
+    ctx = RunContext(
+        cfg=cfg,
+        results_file=rdir / "simulate.jsonl",
+        log_dir=rdir / "logs" / "sim",
+        repeats=1,
+        warmup=0,
+        dry_run=args.dry_run,
+    )
+    failures = 0
+    for name, ds in sorted(plan.datasets.items()):
+        ms = dataset_path(cfg, name)
+        done = ms.with_suffix(".done")
+        if done.exists() and not args.force:
+            log.info("dataset %s exists", name)
+            continue
+        ms.parent.mkdir(parents=True, exist_ok=True)
+        if ms.exists():
+            shutil.rmtree(ms)
+        ini = ms.with_suffix(".ini")
+        if not args.dry_run:
+            ini.write_text(
+                _oskar_ini_for(
+                    cfg,
+                    ds.variant,
+                    ds.bandwidth_hz,
+                    ds.duration_s,
+                    sky_dir(cfg) / "sim.osm",
+                    ms,
+                    not args.cpu,
+                )
+            )
+        log.info(
+            "simulating %s (%d stations, %d ch, %d t, ~%.2f GB)",
+            name,
+            ds.n_station,
+            ds.n_chan,
+            ds.n_time,
+            ds.size_bytes(0) / 1e9,
+        )
+        spec = RunSpec(
+            task="simulate",
+            tool="oskar",
+            device="cpu" if args.cpu else "gpu",
+            params={"dataset": name, **ds.params()},
+            argv=["oskar_sim_interferometer", str(ini)],
+            container="oskar",
+            parser="oskar",
+            use_gpu=not args.cpu,
+        )
+        recs = execute(spec, ctx, placeholders(cfg, None, None))
+        if args.dry_run:
+            continue
+        if not recs or recs[-1]["status"] != "ok":
+            log.error("OSKAR failed for %s", name)
+            failures += 1
+            continue
+        model = ArrayModel.load_json(telescope_dir(cfg, ds.variant).with_suffix(".stations.json"))
+        rep = check_ms(ms, model, ds, fix=True)
+        save_report(rep, ms.with_suffix(".check.json"))
+        if not rep["ok"]:
+            log.error("MS check failed for %s: %s", name, rep["problems"])
+            failures += 1
+            continue
+        info = corrupt_ms(ms, cfg.observation.get("corruption") or {}, ms.with_suffix(".gains.npz"))
+        log.info("corrupted %s: %s", name, info)
+        done.write_text(json.dumps({"dataset": ds.params(), "check": rep, "corruption": info}, default=str))
+    return 1 if failures else 0
+
+
+def cmd_check_ms(cfg: Config, args) -> int:
+    from .simulate import check_ms
+    from .telescope import ArrayModel
+
+    model = ArrayModel.load_json(telescope_dir(cfg, args.variant).with_suffix(".stations.json"))
+    rep = check_ms(Path(args.ms), model, fix=args.fix)
+    print(json.dumps(rep, indent=1, default=str))
+    return 0 if rep["ok"] else 1
+
+
+def cmd_plan(cfg: Config, args) -> int:
+    from .datasets import human_bytes
+    from .planner import build_plan
+
+    plan = build_plan(cfg, args.tier, tasks=args.task, device=args.device)
+    print(json.dumps(plan.summary(), indent=1))
+    print("\ndatasets:")
+    for name, ds in sorted(plan.datasets.items()):
+        print(
+            f"  {name:32s} stations={ds.n_station:4d} baselines={ds.n_baseline:6d} "
+            f"chan={ds.n_chan:5d} x {ds.channel_width_hz / 1e3:.2f} kHz  "
+            f"time={ds.n_time:5d} x {ds.integration_s:.3f} s  "
+            f"vis={ds.n_vis:.3g}  ~{human_bytes(ds.size_bytes())}"
+        )
+    if args.list:
+        print("\nruns:")
+        for s in plan.specs:
+            print(f"  {s.run_id} {s.label()}  axes={plan.axes.get(s.run_id)}")
+    return 0
+
+
+def _parse_shard(text: str | None) -> tuple[int, int]:
+    if not text:
+        return 0, 1
+    i, n = text.split("/")
+    return int(i), int(n)
+
+
+def run_plan(
+    cfg: Config, tier: str, tasks=None, device=None, shard_text=None, repeats=None, warmup=None, dry_run=False
+) -> list[dict]:
+    from .planner import build_plan
+    from .runner import RunContext, done_run_ids, execute, group_by_dataset, shard
+    from .storage import Stager
+
+    plan = build_plan(cfg, tier, tasks=tasks, device=device)
+    sizes = cfg.sizes
+    reps = sizes.get("repeats", 3) if repeats is None else repeats
+    warm = sizes.get("warmup", 1) if warmup is None else warmup
+    idx, count = _parse_shard(shard_text)
+    rdir = results_dir(cfg, tier)
+    rdir.mkdir(parents=True, exist_ok=True)
+    tag = f"{device or 'all'}-{idx}of{count}"
+    fast = cfg.storage.get("fast", "")
+    work = Path(fast) / "runs" if fast and not unexpanded_vars(fast) else None
+    ctx = RunContext(
+        cfg=cfg,
+        results_file=rdir / f"results-{tag}.jsonl",
+        log_dir=rdir / "logs",
+        work_dir=work,
+        repeats=reps,
+        warmup=warm,
+        dry_run=dry_run,
+    )
+    done = set() if dry_run else done_run_ids(ctx.results_file, reps)
+    stager = Stager(cfg.storage, dry_run=dry_run)
+    records = []
+    for dataset, specs in shard(group_by_dataset(plan.specs), idx, count):
+        todo = [s for s in specs if s.run_id not in done]
+        if not todo:
+            continue
+        staged = None
+        try:
+            if dataset:
+                staged = stager.stage(dataset)
+            for spec in todo:
+                records += execute(
+                    spec,
+                    ctx,
+                    placeholders(cfg, dataset, staged),
+                    meta={"axes": plan.axes.get(spec.run_id), "tier": tier},
+                )
+        finally:
+            if dataset:
+                stager.unstage(dataset)
+    return records
+
+
+def cmd_run(cfg: Config, args) -> int:
+    recs = run_plan(
+        cfg, args.tier, args.task, args.device, args.shard, args.repeats, args.warmup, args.dry_run
+    )
+    failed = [r for r in recs if r["status"] != "ok"]
+    print(f"{len(recs)} records, {len(failed)} failed")
+    return 1 if failed else 0
+
+
+def cmd_submit(cfg: Config, args) -> int:
+    """Submit jobs from the login node: smoke test, simulation, benchmark arrays, or all of them."""
+    from . import slurm
+
+    if not optional_env(cfg.cluster.get("account")):
+        print(
+            "cluster.account is not set: CPU nodes/GPU nodes need -A <account> (set SKSGPU_SLURM_ACCOUNT in .env)"
+        )
+        return 1
+    here = slurm.current_cluster()
+    devices = [args.device] if args.device else ["cpu", "gpu"]
+    problems = [m for d in devices if (m := slurm.check_submit_host(cfg, d, here))]
+    if problems and not args.dry_run:
+        print("\n".join(problems))
+        return 1
+    tier = args.tier
+    jobs_dir = results_dir(cfg, tier) / "jobs"
+    code_dir, env_setup = None, ""
+    if slurm.needs_mirror(cfg):
+        code_dir, env_setup = slurm.mirror_code(cfg, dry_run=args.dry_run)
+    else:
+        problem = slurm.venv_python_problem()
+        if problem:
+            print(f"warning: {problem}")
+            if not args.dry_run:
+                return 1
+    exe = slurm.sksgpu_command(code_dir)
+    sky = " --synthetic-sky" if args.synthetic_sky else ""
+    steps = ["sim", "arrays"] if args.step == "all" else [args.step]
+    dependency = f"afterok:{args.after}" if args.after else None
+    for step in steps:
+        if step == "smoke":
+            job = slurm.single_job(cfg, "smoke", "gpu", f"{exe} smoke{sky}", jobs_dir, tier="S")
+            script = slurm.write_script(
+                jobs_dir / "sksgpu-smoke.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
+            )
+            slurm.sbatch(script, args.dry_run)
+        elif step == "sim":
+            # Telescope and sky models are cheap and idempotent, so the job builds them too.
+            cmd = " && ".join(
+                [f"{exe} arrays --tier {tier}", f"{exe} sky --tier {tier}{sky}", f"{exe} sim --tier {tier}"]
+            )
+            job = slurm.single_job(cfg, "sim", "gpu", cmd, jobs_dir, tier=tier)
+            job.dependency = dependency
+            script = slurm.write_script(
+                jobs_dir / f"sksgpu-sim-{tier}.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
+            )
+            job_id = slurm.sbatch(script, args.dry_run)
+            dependency = (
+                f"afterok:{job_id}" if job_id else ("afterok:<sim job id>" if args.dry_run else dependency)
+            )
+        elif step == "arrays":
+            for dev in devices:
+                job = slurm.array_job(cfg, tier, dev, jobs_dir, tasks=args.task, sksgpu=exe)
+                job.dependency = dependency
+                script = slurm.write_script(
+                    jobs_dir / f"sksgpu-{tier}-{dev}.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
+                )
+                slurm.sbatch(script, args.dry_run)
+    print(f"job scripts and logs: {jobs_dir}")
+    return 0
+
+
+def cmd_probe(cfg: Config, args) -> int:
+    """Check what the CPU and GPU nodes can see (repo, .env, scratch, containers, tools)."""
+    from . import slurm
+
+    devices = [args.device] if args.device else ["cpu", "gpu"]
+    out_dir = archive(cfg) / "probe"
+    results = slurm.run_probe(cfg, devices, out_dir, dry_run=args.dry_run)
+    if args.dry_run:
+        return 0
+    bad = False
+    for dev, res in results.items():
+        print(
+            f"\n{dev.upper()} node ({res.get('hostname', '?')}, {res.get('cpus', '?')} CPUs, "
+            f"GPU: {res.get('gpu') or 'none'})"
+        )
+        for key in (
+            "repo",
+            "venv",
+            "env_file",
+            "scratch",
+            "sif_dir",
+            "beamdata",
+            "apptainer",
+            "uv",
+            "nvidia_smi",
+        ):
+            val = res.get(key, "?")
+            needed = not ((key == "nvidia_smi" and dev == "cpu") or key == "uv")
+            mark = "ok" if val == "yes" else ("--" if not needed else "MISSING")
+            print(f"  {key:11s} {mark}")
+        print(
+            f"  $SKSGPU_LOCAL free: {res.get('localdir_free_gb', '?')} GB   "
+            f"$MEMDIR free: {res.get('memdir_free_gb', '?')} GB"
+        )
+        if res.get("repo") == "no":
+            print(
+                "  -> this node can't see the repo: `submit` will mirror the code to $SKSGPU_DATA "
+                "(mirror_code: auto)"
+            )
+        hints = {
+            "venv": "the venv's Python doesn't run here; `sksgpu preflight` says how to rebuild it",
+            "apptainer": "not available after `module load` (check SKSGPU_MODULES in .env)",
+            "beamdata": "create $SKSGPU_BEAMDATA with skalow/ (FEKO h5 files) and eep_grid.h5",
+            "sif_dir": "fetch the containers into $SKSGPU_SIF (containers/pull.sh)",
+        }
+        for key, hint in hints.items():
+            if res.get(key) == "no":
+                print(f"  -> {key}: {hint}")
+        if res.get("scratch") != "yes" or res.get("venv") == "no" or "error" in res:
+            bad = True
+    print(f"\nsaved to {slurm.probe_path(cfg)}")
+    return 1 if bad else 0
+
+
+def cmd_collect(cfg: Config, args) -> int:
+    src = results_dir(cfg, args.tier)
+    dst = REPO / "results" / args.tier
+    if src.resolve() == dst.resolve():
+        print("results already in the repo")
+        return 0
+    dst.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for f in src.glob("*.jsonl"):
+        shutil.copy2(f, dst / f.name)
+        n += 1
+    print(f"copied {n} result files to {dst}")
+    return 0
+
+
+def cmd_report(cfg: Config, args) -> int:
+    from .analysis.report import write_report
+
+    src = Path(args.results) if args.results else results_dir(cfg, args.tier)
+    out = write_report(
+        cfg, args.tier, src, Path(args.output) if args.output else REPO / "results" / args.tier
+    )
+    print(f"report written: {out}")
+    return 0
+
+
+def cmd_smoke(cfg: Config, args) -> int:
+    """Tiny end-to-end run of everything on tier S, with a pass/fail matrix."""
+    from .analysis.aggregate import load_records
+
+    tier = "S"
+    steps = []
+
+    def step(name, fn):
+        try:
+            rc = fn()
+        except Exception as exc:  # noqa: BLE001
+            log.exception("smoke step %s failed", name)
+            rc = f"error: {exc}"
+        steps.append((name, rc))
+        return rc
+
+    pre = argparse.Namespace(tier=tier, device=args.device, synthetic_sky=args.synthetic_sky, submit=False)
+    step("preflight", lambda: cmd_preflight(cfg, pre))
+    if not args.skip_sim:
+        step("arrays", lambda: cmd_arrays(cfg, argparse.Namespace(tier=tier, variant=None)))
+        step("sky", lambda: cmd_sky(cfg, argparse.Namespace(tier=tier, synthetic_sky=args.synthetic_sky)))
+        no_gpu = args.device == "cpu"
+        step(
+            "sim",
+            lambda: cmd_sim(
+                cfg, argparse.Namespace(tier=tier, task=None, dry_run=False, force=args.force, cpu=no_gpu)
+            ),
+        )
+    step("run", lambda: (run_plan(cfg, tier, device=args.device, repeats=1, warmup=0), 0)[1])
+    recs = load_records(results_dir(cfg, tier))
+    step("report", lambda: cmd_report(cfg, argparse.Namespace(tier=tier, results=None, output=None)))
+
+    print("\n=== smoke test ===")
+    for name, rc in steps:
+        print(f"  {name:10s} {'ok' if rc == 0 else rc}")
+    latest: dict[str, dict] = {}
+    for r in recs:
+        latest[r["run_id"]] = r
+    rows = sorted(latest.values(), key=lambda r: (r["task"], r["tool"], r["device"]))
+    print(f"\n  {'task':16s} {'tool':22s} {'dev':4s} {'status':7s} {'valid':6s} wall_s  params")
+    bad = 0
+    for r in rows:
+        valid = r.get("valid")
+        ok = r["status"] == "ok" and valid is not False
+        bad += not ok
+        p = r["params"]
+        short = ",".join(f"{k}={p[k]}" for k in ("array", "n_src", "beam", "image_size") if k in p)
+        print(
+            f"  {r['task']:16s} {r['tool']:22s} {r['device']:4s} {r['status']:7s} "
+            f"{str(valid):6s} {r['wall_s']:6.1f}  {short}"
+        )
+    print(f"\n{len(rows)} runs, {bad} failed or invalid. Logs: {results_dir(cfg, tier) / 'logs'}")
+    return 0 if bad == 0 and all(rc == 0 for _, rc in steps) else 1
+
+
+# ---------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="sksgpu", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument("--config", type=Path, help="config directory (default: ./config or $SKSGPU_CONFIG)")
+    p.add_argument("--env-file", type=Path, help="env file (default: ./.env or $SKSGPU_ENV_FILE)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    def tiered(name, fn, help_):
+        sp = sub.add_parser(name, help=help_)
+        sp.add_argument("--tier", default="S")
+        sp.set_defaults(func=fn)
+        return sp
+
+    sp = tiered("preflight", cmd_preflight, "check configs, env, containers, beam data, catalogue header")
+    sp.add_argument("--device", choices=["cpu", "gpu", "all"])
+    sp.add_argument("--synthetic-sky", action="store_true")
+    sp.add_argument("--submit", action="store_true", help="also check what `submit` needs")
+
+    sp = tiered("arrays", cmd_arrays, "write OSKAR telescope models")
+    sp.add_argument("--variant", action="append")
+
+    sp = tiered("sky", cmd_sky, "build sky models (catalogue or --synthetic-sky)")
+    sp.add_argument("--synthetic-sky", action="store_true")
+
+    sp = tiered("sim", cmd_sim, "simulate, corrupt and check datasets")
+    sp.add_argument("--task", action="append")
+    sp.add_argument("--cpu", action="store_true", help="simulate on the CPU")
+    sp.add_argument("--force", action="store_true")
+    sp.add_argument("--dry-run", action="store_true")
+
+    sp = sub.add_parser("oskar-ini", help="(internal) write an OSKAR settings file")
+    sp.add_argument("--dataset-params", required=True, help="variant:bandwidth_hz:duration_s")
+    sp.add_argument("--sky", required=True)
+    sp.add_argument("--ms", required=True)
+    sp.add_argument("--beam", default="analytic")
+    g = sp.add_mutually_exclusive_group()
+    g.add_argument("--gpu", dest="gpu", action="store_true", default=True)
+    g.add_argument("--cpu", dest="gpu", action="store_false")
+    sp.add_argument("-o", "--output", required=True)
+    sp.set_defaults(func=cmd_oskar_ini)
+
+    sp = sub.add_parser("check-ms", help="check (and --fix) a simulated MS")
+    sp.add_argument("ms")
+    sp.add_argument("--variant", required=True)
+    sp.add_argument("--fix", action="store_true")
+    sp.set_defaults(func=cmd_check_ms)
+
+    sp = tiered("plan", cmd_plan, "show the runs and datasets for a tier")
+    sp.add_argument("--task", action="append")
+    sp.add_argument("--device", choices=["cpu", "gpu", "all"])
+    sp.add_argument("--list", action="store_true")
+
+    sp = tiered("run", cmd_run, "execute runs here (inside a job or salloc)")
+    sp.add_argument("--task", action="append")
+    sp.add_argument("--device", choices=["cpu", "gpu", "all"])
+    sp.add_argument("--shard", help="i/N: run dataset groups i, i+N, ...")
+    sp.add_argument("--repeats", type=int)
+    sp.add_argument("--warmup", type=int)
+    sp.add_argument("--dry-run", action="store_true")
+
+    sp = tiered("submit", cmd_submit, "submit jobs from the login node (smoke | sim | arrays | all)")
+    sp.add_argument(
+        "--step",
+        choices=["arrays", "smoke", "sim", "all"],
+        default="arrays",
+        help="arrays: benchmark job arrays (default); smoke: the smoke test as one GPU job; "
+        "sim: telescope/sky models + simulation as one GPU job; all: sim, then the arrays",
+    )
+    sp.add_argument("--task", action="append")
+    sp.add_argument("--device", choices=["cpu", "gpu"], help="only this device's array")
+    sp.add_argument(
+        "--synthetic-sky", action="store_true", help="smoke/sim: use a random sky, not the catalogue"
+    )
+    sp.add_argument("--after", help="job id the first submitted job should wait for (afterok)")
+    sp.add_argument("--dry-run", action="store_true")
+
+    sp = sub.add_parser("probe", help="check what the CPU and GPU nodes can see (submits tiny jobs, waits)")
+    sp.add_argument("--device", choices=["cpu", "gpu"])
+    sp.add_argument("--dry-run", action="store_true")
+    sp.set_defaults(func=cmd_probe)
+
+    tiered("collect", cmd_collect, "copy result JSONL from scratch into the repo")
+
+    sp = tiered("report", cmd_report, "aggregate, fit, project and write the report")
+    sp.add_argument("--results", help="results directory (default: storage.results/<tier>)")
+    sp.add_argument("--output")
+    sp.add_argument("--include-invalid", action="store_true", help="also use runs failing a gate (debug)")
+
+    sp = sub.add_parser("smoke", help="tiny end-to-end run (tier S) with a pass/fail matrix")
+    sp.add_argument("--device", choices=["cpu", "gpu", "all"], default="all")
+    sp.add_argument("--synthetic-sky", action="store_true")
+    sp.add_argument("--skip-sim", action="store_true")
+    sp.add_argument("--force", action="store_true", help="re-simulate even if datasets exist")
+    sp.set_defaults(func=cmd_smoke, tier="S")
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    try:
+        cfg = Config.load(args.config, args.env_file)
+        return int(args.func(cfg, args) or 0)
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,122 @@
+"""Expand tiers and sweeps into concrete runs.
+
+A sweep varies one axis at a time around the tier's reference point, so every
+result sits on a 1-D curve "runtime vs <axis>" with the other axes fixed: the
+parametric presentation the report uses. Points shared by several sweeps (the
+reference point, at least) are measured once and tagged with every axis they
+belong to (``RunSpec`` params stay the same, so the run id is shared).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .datasets import Dataset, resolve_dataset
+from .runner import RunSpec
+from .tasks import beam, calibrate, imaging, io_baseline, kernels, predict
+
+# sweep name in sizes.yaml -> (spec builder, axes that matter for it)
+TASKS = {
+    "calibrate": (calibrate.specs, ("array", "bandwidth_hz", "duration_s", "n_src", "beam")),
+    "predict": (predict.specs, ("array", "bandwidth_hz", "duration_s", "n_src", "beam")),
+    "beam": (beam.specs, ("n_dir", "bandwidth_hz")),
+    "imaging": (
+        imaging.specs,
+        (
+            "array",
+            "bandwidth_hz",
+            "duration_s",
+            "image_size",
+            "pixel_scale_arcsec",
+            "maxuv_lambda",
+            "epsilon",
+        ),
+    ),
+    "imaging_aterm": (
+        imaging.aterm_specs,
+        ("array", "bandwidth_hz", "duration_s", "image_size", "pixel_scale_arcsec", "maxuv_lambda", "beam"),
+    ),
+    "kernels": (
+        kernels.specs,
+        ("array", "bandwidth_hz", "duration_s", "image_size", "pixel_scale_arcsec", "epsilon"),
+    ),
+    "io": (io_baseline.specs, ("array", "bandwidth_hz", "duration_s")),
+}
+
+
+@dataclass
+class Plan:
+    tier: str
+    specs: list[RunSpec] = field(default_factory=list)
+    datasets: dict[str, Dataset] = field(default_factory=dict)
+    axes: dict[str, list[str]] = field(default_factory=dict)  # run_id -> sweep axes
+
+    def summary(self) -> dict:
+        by_task: dict[str, int] = {}
+        for s in self.specs:
+            by_task[s.task] = by_task.get(s.task, 0) + 1
+        return {
+            "tier": self.tier,
+            "runs": len(self.specs),
+            "by_task": by_task,
+            "datasets": len(self.datasets),
+            "dataset_gb": round(sum(d.size_bytes() for d in self.datasets.values()) / 1e9, 2),
+        }
+
+
+def sweep_points(tier: dict, task: str) -> list[dict]:  # noqa: C901
+    """Reference point + one-at-a-time variations, restricted to the task's axes."""
+    _, relevant = TASKS[task]
+    ref = {k: v for k, v in (tier.get("reference") or {}).items()}
+    sweeps = (tier.get("sweeps") or {}).get(task) or {}
+    points: list[tuple[dict, list[str]]] = []
+
+    def key(p):
+        return tuple(sorted((k, str(p.get(k))) for k in relevant))
+
+    seen: dict[tuple, int] = {}
+    for axis, values in [("reference", [None])] + list(sweeps.items()):
+        for v in values:
+            p = dict(ref)
+            if axis != "reference":
+                p[axis] = v
+            k = key(p)
+            if k in seen:
+                points[seen[k]][1].append(axis)
+            else:
+                seen[k] = len(points)
+                points.append((p, [axis]))
+    return [{**p, "_axes": axes} for p, axes in points]
+
+
+def build_plan(cfg, tier_name: str, tasks: list[str] | None = None, device: str | None = None) -> Plan:
+    tier = cfg.tier(tier_name)
+    wanted = tasks or [t for t in TASKS if t in (tier.get("sweeps") or {}) or t in ("io",)]
+    device_list = ["cpu", "gpu"] if device in (None, "all") else [device]
+    plan = Plan(tier=tier_name)
+    seen: set[str] = set()
+    for task in wanted:
+        if task not in TASKS:
+            raise KeyError(f"unknown task {task!r}; known: {', '.join(TASKS)}")
+        builder, relevant = TASKS[task]
+        for point in sweep_points(tier, task):
+            axes = point.pop("_axes")
+            ds = resolve_dataset(cfg, point)
+            # Record only the axes this task depends on, so e.g. the image size
+            # doesn't distinguish calibration runs.
+            point = {k: v for k, v in point.items() if k in relevant}
+            for spec in builder(cfg, point, ds, device_list):
+                rid = spec.run_id
+                plan.axes.setdefault(rid, [])
+                plan.axes[rid] = sorted(set(plan.axes[rid]) | set(axes))
+                if rid in seen:
+                    continue
+                seen.add(rid)
+                plan.specs.append(spec)
+                if spec.dataset:
+                    plan.datasets[spec.dataset] = ds
+    return plan
+
+
+def required_sky_sizes(plan: Plan) -> list[int]:
+    return sorted({int(s.params["n_src"]) for s in plan.specs if "n_src" in s.params})

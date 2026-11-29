@@ -1,0 +1,151 @@
+"""MS-level checks with a tiny hand-built Measurement Set (needs python-casacore)."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from sksgpu.datasets import Dataset
+from sksgpu.simulate import check_ms, corrupt_ms, expected_element_offsets_itrf
+from sksgpu.telescope import ArrayModel, Station
+
+from .conftest import needs_casacore
+
+pytestmark = needs_casacore
+
+SITE = np.array([-2565044.43, 5085763.70, -2861062.44])
+
+
+def _model():
+    rng = np.random.default_rng(0)
+    stations = []
+    for i in range(3):
+        el = np.column_stack([rng.uniform(-10, 10, 8), rng.uniform(-10, 10, 8), np.zeros(8)])
+        stations.append(Station(f"S{i}", f"S{i}", [100.0 * i, 50.0 * i, 0.0], 0.0, el, list(range(8))))
+    return ArrayModel("mini", SITE.tolist(), stations)
+
+
+def _make_ms(path, model, n_time=4, n_chan=2, wrong_offsets=False):
+    from casacore.tables import default_ms, default_ms_subtable, makearrcoldesc, maketabdesc, table
+
+    desc = maketabdesc([makearrcoldesc("DATA", 0j, valuetype="complex", shape=[n_chan, 4])])
+    ms = default_ms(str(path), desc)
+    n_st = model.n_station
+    bl = [(a, b) for a in range(n_st) for b in range(a + 1, n_st)]
+    ms.addrows(n_time * len(bl))
+    times = np.repeat(np.arange(n_time) * 1.0 + 5e9, len(bl))
+    ms.putcol("TIME", times)
+    ms.putcol("ANTENNA1", np.tile([a for a, _ in bl], n_time))
+    ms.putcol("ANTENNA2", np.tile([b for _, b in bl], n_time))
+    nrow = n_time * len(bl)
+    ms.putcol("DATA", np.ones((nrow, n_chan, 4), np.complex64) * np.array([1, 0, 0, 1], np.complex64))
+    ms.putcol("FLAG", np.zeros((nrow, n_chan, 4), bool))
+    rng = np.random.default_rng(1)
+    ms.putcol("UVW", rng.uniform(-500, 500, (nrow, 3)))
+    ms.close()
+    with table(f"{path}/ANTENNA", readonly=False, ack=False) as t:
+        t.addrows(n_st)
+        t.putcol("POSITION", np.array([SITE + [10.0 * i, 0, 0] for i in range(n_st)]))
+    with table(f"{path}/SPECTRAL_WINDOW", readonly=False, ack=False) as t:
+        t.addrows(1)
+        t.putcell("NUM_CHAN", 0, n_chan)
+        t.putcell("CHAN_FREQ", 0, np.array([150e6 + 1e4 * k for k in range(n_chan)]))
+    with table(f"{path}/POLARIZATION", readonly=False, ack=False) as t:
+        t.addrows(1)
+        t.putcell("NUM_CORR", 0, 4)
+    with table(f"{path}/OBSERVATION", readonly=False, ack=False) as t:
+        t.addrows(1)
+        t.putcell("TELESCOPE_NAME", 0, "OSKAR")
+    # PHASED_ARRAY as OSKAR/EveryBeam lay it out.
+    pdesc = maketabdesc(
+        [
+            makearrcoldesc("ELEMENT_OFFSET", 0.0, ndim=2),
+            makearrcoldesc("COORDINATE_AXES", 0.0, shape=[3, 3]),
+        ]
+    )
+    pa = table(f"{path}/PHASED_ARRAY", pdesc, nrow=n_st, ack=False)
+    with table(f"{path}/ANTENNA", ack=False) as t:
+        pos = t.getcol("POSITION")
+    for i, st in enumerate(model.stations):
+        off = expected_element_offsets_itrf(pos[i], st.elements_enu_m)
+        if wrong_offsets:
+            off = off * 1.5
+        pa.putcell("ELEMENT_OFFSET", i, off)
+        from sksgpu.simulate import enu_to_ecef_matrix
+        from sksgpu.telescope import itrf_to_geodetic
+
+        lon, lat, _ = itrf_to_geodetic(list(pos[i]))
+        pa.putcell("COORDINATE_AXES", i, enu_to_ecef_matrix(lon, lat))
+    pa.close()
+    with table(str(path), readonly=False, ack=False) as t:
+        t.putkeyword("PHASED_ARRAY", f"Table: {path}/PHASED_ARRAY")
+    _ = default_ms_subtable  # imported to make sure the casacore API is present
+
+
+def test_check_ms_good_and_fix(tmp_path):
+    model = _model()
+    ms = tmp_path / "mini.ms"
+    _make_ms(ms, model, wrong_offsets=True)
+    ds = Dataset("mini", 3, 3, 100.0, 2, 4, 1e4, 1.0, 150e6, 1, 1, 0, 0)
+    rep = check_ms(ms, model, ds)
+    assert not rep["ok"] and any("ELEMENT_OFFSET" in p for p in rep["problems"])
+    rep = check_ms(ms, model, ds, fix=True)
+    rep2 = check_ms(ms, model, ds)
+    assert rep2["ok"], rep2["problems"]
+    assert rep2["element_offset_max_err_m"] < 1e-6
+
+
+def test_check_ms_catches_wrong_sizes(tmp_path):
+    model = _model()
+    ms = tmp_path / "mini.ms"
+    _make_ms(ms, model)
+    ds = Dataset("mini", 3, 3, 100.0, 5, 4, 1e4, 1.0, 150e6, 1, 1, 0, 0)
+    rep = check_ms(ms, model, ds)
+    assert any("channels" in p for p in rep["problems"])
+
+
+def test_corrupt_ms_and_truth(tmp_path):
+    from casacore.tables import table
+
+    model = _model()
+    ms = tmp_path / "mini.ms"
+    _make_ms(ms, model)
+    corr = {
+        "seed": 1,
+        "gain_amp_sigma": 0.1,
+        "gain_phase_sigma_deg": 20,
+        "leakage_sigma": 0,
+        "solution_interval_timesteps": 2,
+        "noise_rms_jy": 0,
+    }
+    info = corrupt_ms(ms, corr, tmp_path / "g.npz")
+    assert info["n_block"] == 2
+    g = np.load(tmp_path / "g.npz")["gains"]
+    with table(str(ms), ack=False) as t:
+        d = t.getcol("DATA")
+        a1, a2 = t.getcol("ANTENNA1"), t.getcol("ANTENNA2")
+    # Unpolarised unit source: XX = g_p,x conj(g_q,x).
+    np.testing.assert_allclose(d[0, 0, 0], g[0, a1[0], 0, 0] * np.conj(g[0, a2[0], 0, 0]), rtol=1e-5)
+
+
+def test_kernel_loader(tmp_path):
+    from sksgpu.kernels import load_ms
+
+    model = _model()
+    ms = tmp_path / "mini.ms"
+    _make_ms(ms, model)
+    uvw, freq, vis, wgt = load_ms(str(ms))
+    assert vis.shape == (12, 2) and freq.shape == (2,) and wgt.shape == vis.shape
+
+
+@pytest.mark.skipif(__import__("importlib").util.find_spec("ducc0") is None, reason="needs ducc0")
+def test_kernel_ducc0_runs(tmp_path):
+    from sksgpu.kernels import main
+
+    model = _model()
+    ms = tmp_path / "mini.ms"
+    _make_ms(ms, model)
+    assert (
+        main(["--ms", str(ms), "--impl", "ducc0", "--size", "64", "--scale-arcsec", "60", "--repeats", "1"])
+        == 0
+    )

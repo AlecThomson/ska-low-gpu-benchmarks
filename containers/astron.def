@@ -1,0 +1,74 @@
+Bootstrap: docker
+From: {{ BASE }}
+
+# WSClean + DP3 + EveryBeam + IDG (+ AOFlagger, needed by DP3), from source.
+# GPU=cuda builds IDG's CUDA back end and DP3's CUDA solver; GPU=none builds a
+# CPU-only image for CPU nodes (no libcuda dependency).
+
+%arguments
+    JOBS=8
+    BASE=nvidia/cuda:12.6.3-devel-ubuntu24.04
+    IMAGE=astron
+    GPU=cuda
+    MARCH=native
+    MARCH_RESOLVED=native
+    CUDA_ARCH=90
+    EVERYBEAM_REF=master
+    IDG_REF=1.3.0
+    DP3_REF=v6.6
+    WSCLEAN_REF=v3.8
+    AOFLAGGER_REF=v3.4.0
+
+%environment
+    export LC_ALL=C.UTF-8
+    export OMP_PROC_BIND=true
+
+%post
+    set -eux
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install -y --no-install-recommends \
+        build-essential cmake ninja-build git ca-certificates wget pkg-config gfortran \
+        casacore-dev casacore-data libcfitsio-dev libfftw3-dev libgsl-dev libhdf5-dev \
+        libboost-date-time-dev libboost-filesystem-dev libboost-program-options-dev \
+        libboost-system-dev libboost-test-dev liblapack-dev libopenblas-dev \
+        python3-dev python3-numpy pybind11-dev liblua5.3-dev libpng-dev libxml2-dev \
+        libarmadillo-dev wcslib-dev libeigen3-dev
+    rm -rf /var/lib/apt/lists/*
+
+    FLAGS="-O3 -march={{ MARCH }}"
+    CUDA_ON=OFF
+    CUDA_ARGS=""
+    if [ "{{ GPU }}" = "cuda" ]; then
+        CUDA_ON=ON
+        CUDA_ARGS="-DCMAKE_CUDA_ARCHITECTURES={{ CUDA_ARCH }}"
+    fi
+    build() {  # name repo ref [cmake args...]
+        name=$1; repo=$2; ref=$3; shift 3
+        git clone --recursive "$repo" /src/$name
+        cd /src/$name && git checkout "$ref" && git submodule update --init --recursive
+        # FLAGS contains a space, so it's quoted as one argument per flag variable.
+        # PORTABLE=ON stops the projects adding their own -march=native; we pass -march ourselves.
+        cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
+            "-DCMAKE_C_FLAGS=${FLAGS}" "-DCMAKE_CXX_FLAGS=${FLAGS}" ${CUDA_ARGS} -DPORTABLE=ON "$@"
+        cmake --build build -j{{ JOBS }} && cmake --install build
+        cd / && rm -rf /src/$name
+    }
+    build aoflagger https://gitlab.com/aroffringa/aoflagger.git {{ AOFLAGGER_REF }} -DENABLE_GUI=OFF
+    build everybeam https://git.astron.nl/RD/EveryBeam.git {{ EVERYBEAM_REF }} -DBUILD_WITH_PYTHON=OFF
+    build idg https://git.astron.nl/RD/idg.git {{ IDG_REF }} -DBUILD_LIB_CPU=ON -DBUILD_LIB_CUDA=${CUDA_ON}
+    build dp3 https://git.astron.nl/RD/DP3.git {{ DP3_REF }} -DBUILD_WITH_CUDA=${CUDA_ON} -DBUILD_TESTING=OFF
+    build wsclean https://gitlab.com/aroffringa/wsclean.git {{ WSCLEAN_REF }} -DBUILD_TESTING=OFF
+    ldconfig
+
+    cat > /opt/sksgpu-build.json <<EOF
+{"image": "{{ IMAGE }}", "gpu": "{{ GPU }}", "march": "{{ MARCH }}", "march_resolved": "{{ MARCH_RESOLVED }}",
+ "cuda_arch": "{{ CUDA_ARCH }}", "cflags": "${FLAGS}",
+ "refs": {"everybeam": "{{ EVERYBEAM_REF }}", "idg": "{{ IDG_REF }}", "dp3": "{{ DP3_REF }}",
+          "wsclean": "{{ WSCLEAN_REF }}", "aoflagger": "{{ AOFLAGGER_REF }}"},
+ "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+EOF
+
+%test
+    DP3 --version
+    wsclean --version | head -3

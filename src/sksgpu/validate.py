@@ -1,0 +1,167 @@
+"""Correctness gates: a timing only counts if the output is right.
+
+Per-run checks (run right after a run's last repeat, by the runner):
+    exists          the expected outputs exist and are non-empty
+    gains_vs_truth  calibration solutions against the simulated gains
+
+Cross-run checks (``sksgpu validate``, after a tier has run) compare outputs of
+different tools at the same parameters:
+    images          dirty images from different gridders
+    model_vis       model visibilities from different predict tools
+
+Thresholds live in the spec dicts the task modules attach, so they're visible
+next to the run definition. The gains and cross-tool comparisons handle gauge
+and convention differences conservatively (amplitudes, and phases relative to
+a reference station); confirm them on the smoke test before trusting the
+thresholds.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+
+def _fmt(path: str, values: dict) -> Path:
+    return Path(path.format_map(values))
+
+
+def check_exists(spec: dict, values: dict) -> dict:
+    missing = []
+    for p in spec.get("paths", []):
+        path = _fmt(p, values)
+        if not path.exists() or (path.is_file() and path.stat().st_size == 0):
+            missing.append(str(path))
+    return {"ok": not missing, "missing": missing}
+
+
+# ---------------------------------------------------------------------------
+# Calibration solutions
+# ---------------------------------------------------------------------------
+def read_hyperdrive_solutions(path: Path) -> np.ndarray:
+    """hyperdrive FITS solutions -> complex (timeblock, station, chan, 2, 2)."""
+    from astropy.io import fits
+
+    with fits.open(path) as hdul:
+        data = np.asarray(hdul["SOLUTIONS"].data, dtype=float)  # (tb, tile, chan, 8)
+    j = data[..., 0::2] + 1j * data[..., 1::2]
+    return j.reshape(*j.shape[:-1], 2, 2)
+
+
+def read_dp3_h5parm(path: Path) -> np.ndarray:
+    """DP3 h5parm (amplitude000/phase000, fulljones) -> complex (time, station, chan, 2, 2)."""
+    import h5py
+
+    with h5py.File(path, "r") as h:
+        sol = h["sol000"]
+        amp = np.asarray(sol["amplitude000/val"])
+        ph = np.asarray(sol["phase000/val"])
+        axes = sol["amplitude000/val"].attrs["AXES"]
+        axes = axes.decode() if isinstance(axes, bytes) else str(axes)
+    names = axes.split(",")
+    g = amp * np.exp(1j * ph)
+    # Reorder to (time, ant, freq, pol[, dir]) and drop a direction axis.
+    order = [names.index(a) for a in ("time", "ant", "freq", "pol")]
+    if "dir" in names:
+        g = np.take(g, 0, axis=names.index("dir"))
+        names = [n for n in names if n != "dir"]
+        order = [names.index(a) for a in ("time", "ant", "freq", "pol")]
+    g = np.transpose(g, order)
+    npol = g.shape[-1]
+    out = np.zeros(g.shape[:3] + (2, 2), dtype=complex)
+    if npol == 4:
+        out[..., 0, 0], out[..., 0, 1], out[..., 1, 0], out[..., 1, 1] = (g[..., k] for k in range(4))
+    elif npol == 2:
+        out[..., 0, 0], out[..., 1, 1] = g[..., 0], g[..., 1]
+    else:
+        out[..., 0, 0] = out[..., 1, 1] = g[..., 0]
+    return out
+
+
+def gain_errors(est: np.ndarray, truth: np.ndarray, ref: int = 0) -> dict:
+    """Compare diagonal gains, gauge-fixed to a reference station.
+
+    est, truth: (block, station, [chan,] 2, 2). Estimated solutions are averaged
+    over channels and over the blocks that map to each truth block. DP3 and
+    hyperdrive return the *inverse*-style or direct gains depending on settings;
+    both orientations are tried and the better is reported.
+    """
+    if est.ndim == 5:
+        est = np.nanmean(est, axis=2)
+    nb = min(len(est), len(truth))
+    est, truth = est[:nb], truth[:nb]
+    best = None
+    for cand, label in ((est, "direct"), (_inv(est), "inverse")):
+        d_est = np.stack([cand[..., 0, 0], cand[..., 1, 1]], axis=-1)
+        d_true = np.stack([truth[..., 0, 0], truth[..., 1, 1]], axis=-1)
+        r_est = d_est / d_est[:, ref : ref + 1]
+        r_true = d_true / d_true[:, ref : ref + 1]
+        amp_err = np.nanmedian(np.abs(np.abs(r_est) / np.abs(r_true) - 1))
+        ph_err = np.nanmedian(np.abs(np.angle(r_est / r_true, deg=True)))
+        res = {"orientation": label, "amp_err_median": float(amp_err), "phase_err_median_deg": float(ph_err)}
+        if best is None or res["amp_err_median"] < best["amp_err_median"]:
+            best = res
+    return best
+
+
+def _inv(j: np.ndarray) -> np.ndarray:
+    with np.errstate(all="ignore"):
+        return np.linalg.inv(np.nan_to_num(j) + 1e-30 * np.eye(2))
+
+
+def check_gains(spec: dict, values: dict) -> dict:
+    truth_path = _fmt(spec["truth"], values)
+    path = _fmt(spec["solutions"], values)
+    for what, p in (("true gains", truth_path), ("solutions", path)):
+        if not p.exists() or p.stat().st_size == 0:
+            return {"ok": False, "error": f"{what} file missing or empty: {p}"}
+    truth = np.load(truth_path)["gains"]
+    est = read_dp3_h5parm(path) if spec.get("format") == "h5parm" else read_hyperdrive_solutions(path)
+    err = gain_errors(est, truth)
+    ok = err["amp_err_median"] <= spec.get("max_amp_err", 0.05) and err["phase_err_median_deg"] <= spec.get(
+        "max_phase_err_deg", 5.0
+    )
+    return {"ok": bool(ok), **err}
+
+
+# ---------------------------------------------------------------------------
+# Cross-run comparisons
+# ---------------------------------------------------------------------------
+def compare_images(a: Path, b: Path) -> dict:
+    from astropy.io import fits
+
+    ia = np.squeeze(fits.getdata(a)).astype(float)
+    ib = np.squeeze(fits.getdata(b)).astype(float)
+    if ia.shape != ib.shape:
+        return {"ok": False, "error": f"shape {ia.shape} vs {ib.shape}"}
+    peak = np.nanmax(np.abs(ia))
+    rms_diff = float(np.sqrt(np.nanmean((ia - ib) ** 2)))
+    return {"peak": float(peak), "rms_diff": rms_diff, "rel_rms_diff": rms_diff / peak if peak else np.inf}
+
+
+def compare_model_vis(
+    a: Path, col_a: str, b: Path, col_b: str, conj_b: bool = False, max_rows: int = 200_000
+) -> dict:
+    """Relative difference of two model-visibility columns (same MS layout assumed)."""
+    from casacore.tables import table
+
+    with table(str(a), ack=False) as ta, table(str(b), ack=False) as tb:
+        n = min(ta.nrows(), tb.nrows(), max_rows)
+        va = ta.getcol(col_a, 0, n)
+        vb = tb.getcol(col_b, 0, n)
+    if conj_b:
+        vb = np.conj(vb)
+    denom = np.sqrt(np.mean(np.abs(va) ** 2))
+    rel = float(np.sqrt(np.mean(np.abs(va - vb) ** 2)) / denom) if denom else np.inf
+    return {"rel_rms_diff": rel, "rows": int(n)}
+
+
+CHECKS = {"exists": check_exists, "gains_vs_truth": check_gains}
+
+
+def run(spec: dict, values: dict) -> dict:
+    kind = spec.get("kind", "exists")
+    if kind not in CHECKS:
+        return {"ok": False, "error": f"unknown check {kind!r}"}
+    return CHECKS[kind](spec, values)

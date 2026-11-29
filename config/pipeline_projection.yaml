@@ -1,0 +1,41 @@
+# How often each task repeats in a notional pipeline, for the projection table.
+# Projected time = sum over tasks of repeats x T(task, tool, device, params),
+# with T taken from the fitted scaling model at these parameters.
+#
+# Every number here is an assumption for discussion. Change it and re-run
+# `sksgpu report`; nothing needs re-measuring.
+
+scenarios:
+  aa2_continuum_4h:
+    description: >
+      One 4 h AA2+substation observation, continuum, split into sub-bands.
+      DI self-cal followed by major-cycle imaging per sub-band.
+    params:
+      array: aa2_sub18_s
+      duration_s: 14400       # 4 h; n_time follows from the smearing-limited averaging
+      bandwidth_hz: 3125000   # per sub-band (4 coarse channels)
+      n_src: 3000
+      beam: eep-grid
+      image_size: 8192
+    repeats:
+      n_subbands: 16
+      calibrate: 3            # self-cal rounds per sub-band
+      gridding: 10            # major cycles (one invert each)
+      degridding: 10          # major cycles (one predict each)
+  aa2_sky_model_subtraction:
+    description: Predict + subtract a large sky model per sub-band (e.g. EoR foregrounds).
+    params:
+      array: aa2_sub18_all
+      duration_s: 14400
+      bandwidth_hz: 3125000
+      n_src: 30000
+      beam: eep-sph
+    repeats:
+      n_subbands: 16
+      predict: 1
+
+# Array growth extrapolation (station counts; substations scale the same way).
+extrapolate_stations:
+  AA2: 68
+  AA*: 307
+  AA4: 512
