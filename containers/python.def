@@ -18,6 +18,11 @@ From: {{ BASE }}
     HYPERBEAM_REF=11368b9cce2b6df92795d5e95695b846492561ff
     SDP_FUNC_REF=main
     DUCC0_VERSION=0.42.0
+    CASACORE_REF=v3.8.2
+    EVERYBEAM_REF=ea7d3776e6abba4784062c946f8e324cdfd926a3
+
+%files
+    containers/scripts/casacore_everybeam.sh /opt/sksgpu/casacore_everybeam.sh
 
 %environment
     export PATH=/opt/venv/bin:$PATH
@@ -26,12 +31,24 @@ From: {{ BASE }}
     set -eux
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl \
-        python3-dev python3-venv libhdf5-dev pkg-config clang libeigen3-dev
+    apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates curl \
+        python3-dev python3-venv libhdf5-dev pkg-config clang libeigen3-dev \
+        gfortran flex bison casacore-data libcfitsio-dev wcslib-dev libfftw3-dev libgsl-dev \
+        liblapack-dev libopenblas-dev libboost-date-time-dev libboost-filesystem-dev \
+        libboost-program-options-dev libboost-system-dev libboost-test-dev libboost-python-dev
     rm -rf /var/lib/apt/lists/*
     python3 -m venv /opt/venv
     . /opt/venv/bin/activate
-    pip install --no-cache-dir -U pip wheel maturin numpy h5py python-casacore casadata everybeam pyyaml
+    pip install --no-cache-dir -U pip wheel maturin numpy h5py casadata pyyaml
+
+    # EveryBeam from source (>= ea7d377 for gridded EEP; PyPI's 0.9.1 predates it),
+    # with its Python bindings in the venv, and python-casacore built against the
+    # same casacore, so the beam benchmark never loads two casacores.
+    SITE=$(/opt/venv/bin/python -c "import sysconfig; print(sysconfig.get_paths()['platlib'])")
+    CASACORE_REF={{ CASACORE_REF }} EVERYBEAM_REF={{ EVERYBEAM_REF }} MARCH={{ MARCH }} JOBS={{ JOBS }} \
+        PYTHON=/opt/venv/bin/python SITE_PACKAGES="$SITE" bash /opt/sksgpu/casacore_everybeam.sh
+    CMAKE_PREFIX_PATH=/usr/local pip install --no-cache-dir --no-binary python-casacore "python-casacore==3.8.1"
+    python -c "import casacore.tables, everybeam; print('casacore + everybeam ok')"
 
     # ducc0 from source with this CPU's instruction set (the PyPI wheel is generic).
     # ducc0's "native" would mean the build machine; use explicit -march instead.
@@ -61,7 +78,7 @@ From: {{ BASE }}
     cat > /opt/sksgpu-build.json <<EOF
 {"image": "{{ IMAGE }}", "gpu": "{{ GPU }}", "march": "{{ MARCH }}", "march_resolved": "{{ MARCH_RESOLVED }}",
  "cuda_arch": "{{ CUDA_ARCH }}", "ducc0_optimization": "${OPT}",
- "refs": {"hyperbeam": "{{ HYPERBEAM_REF }}", "ska_sdp_func": "{{ SDP_FUNC_REF }}", "ducc0": "{{ DUCC0_VERSION }}"},
+ "refs": {"everybeam": "{{ EVERYBEAM_REF }}", "casacore": "{{ CASACORE_REF }}", "python_casacore": "3.8.1", "hyperbeam": "{{ HYPERBEAM_REF }}", "ska_sdp_func": "{{ SDP_FUNC_REF }}", "ducc0": "{{ DUCC0_VERSION }}"},
  "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 EOF
 

@@ -13,12 +13,15 @@ From: {{ BASE }}
     MARCH=native
     MARCH_RESOLVED=native
     CUDA_ARCH=90
-    EVERYBEAM_REF=3db2ce94c3c167f335d5d31b0eb92784a4555802
+    EVERYBEAM_REF=ea7d3776e6abba4784062c946f8e324cdfd926a3
     IDG_REF=1.3.0
     DP3_REF=b44a22751c0b58d180debea120c9b0018947143e
     WSCLEAN_REF=v3.8
     AOFLAGGER_REF=v3.4.0
     CASACORE_REF=v3.8.2
+
+%files
+    containers/scripts/casacore_everybeam.sh /opt/sksgpu/casacore_everybeam.sh
 
 %environment
     export LC_ALL=C.UTF-8
@@ -55,22 +58,10 @@ From: {{ BASE }}
         cmake --build build -j{{ JOBS }} && cmake --install build
         cd / && rm -rf /src/$name
     }
-    # EveryBeam needs casacore >= 3.6; Ubuntu 24.04 packages 3.5, so build it
-    # (measures data from the casacore-data package). Built WITHOUT -march:
-    # EveryBeam/DP3/WSClean run small casacore-linked programs at configure
-    # time, which must run on the build machine's CPU; casacore is table I/O,
-    # not the compute hot path. Sisco off (it needs libdeflate, unused here).
-    git clone https://github.com/casacore/casacore.git /src/casacore
-    cd /src/casacore && git checkout "{{ CASACORE_REF }}"
-    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local \
-        -DBUILD_TESTING=OFF -DBUILD_PYTHON=OFF -DBUILD_PYTHON3=OFF -DBUILD_SISCO=OFF \
-        -DUSE_OPENMP=ON -DUSE_HDF5=ON -DUSE_FFTW3=ON -DUSE_THREADS=ON -DUSE_READLINE=OFF \
-        -DDATA_DIR=/usr/share/casacore/data
-    cmake --build build -j{{ JOBS }} && cmake --install build
-    cd / && rm -rf /src/casacore
-    ldconfig
+    # casacore + EveryBeam (shared with the python and hyperdrive images).
+    CASACORE_REF={{ CASACORE_REF }} EVERYBEAM_REF={{ EVERYBEAM_REF }} MARCH={{ MARCH }} JOBS={{ JOBS }} \
+        CUDA_ARGS="${CUDA_ARGS}" bash /opt/sksgpu/casacore_everybeam.sh
     build aoflagger https://gitlab.com/aroffringa/aoflagger.git {{ AOFLAGGER_REF }} -DENABLE_GUI=OFF
-    build everybeam https://git.astron.nl/RD/EveryBeam.git {{ EVERYBEAM_REF }} -DBUILD_WITH_PYTHON=OFF
     build idg https://git.astron.nl/RD/idg.git {{ IDG_REF }} -DBUILD_LIB_CPU=ON -DBUILD_LIB_CUDA=${CUDA_ON}
     build dp3 https://git.astron.nl/RD/DP3.git {{ DP3_REF }} -DBUILD_WITH_CUDA=${CUDA_ON} -DBUILD_TESTING=OFF
     build wsclean https://gitlab.com/aroffringa/wsclean.git {{ WSCLEAN_REF }} -DBUILD_TESTING=OFF
