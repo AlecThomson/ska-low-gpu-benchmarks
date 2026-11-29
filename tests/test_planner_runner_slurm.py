@@ -53,6 +53,12 @@ def test_plan_smoke_tier(cfg, env_dirs):
     assert beams == {"none", "analytic", "eep-grid", "eep-sph"}
     groups = group_by_dataset(plan.specs)
     assert groups[-1][0] is None  # dataset-free runs (OSKAR predict, beam) last
+    # DP3's only CUDA solver is diagonal: its GPU runs must not ask for full-Jones.
+    dp3 = [sp for sp in plan.specs if sp.task == "calibrate" and sp.tool == "dp3"]
+    assert {sp.device for sp in dp3} == {"cpu", "gpu"}
+    for sp in dp3:
+        want = "diagonal" if sp.device == "gpu" else "fulljones"
+        assert f"ddecal.mode={want}" in sp.argv and sp.params["solve_mode"] == want
 
 
 def test_execute_records_and_resume(tmp_path, cfg):

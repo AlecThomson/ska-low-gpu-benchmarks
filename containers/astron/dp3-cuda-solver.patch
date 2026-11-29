@@ -1,0 +1,107 @@
+DP3 b44a227: make the CUDA solver build again.
+
+Upstream refactors changed SolverBase for the CPU solvers but never updated
+IterativeDiagonalSolverCuda, so DP3 no longer compiles with
+BUILD_WITH_CUDA=ON. This ports the CUDA solver to the current SolverBase,
+mirroring what those commits did to IterativeDiagonalSolver:
+- 8bdb7cf8 (2026-04-30): Solve() and ApplyConstraints() lost stat_stream;
+- 76d69204 (2026-04-30): ApplyConstraints() no longer fills a SolveResult;
+  the result (iterations, constraint results) comes from MakeResult();
+- NSolutions() is now NSubSolutions().
+Applied by containers/astron/Dockerfile; drop it once upstream DP3 has the fix.
+
+--- a/ddecal/gain_solvers/IterativeDiagonalSolverCuda.cc
++++ b/ddecal/gain_solvers/IterativeDiagonalSolverCuda.cc
+@@ -319,13 +319,11 @@
+ void IterativeDiagonalSolverCuda<VisMatrix>::PostProcessing(
+     size_t& iteration, double time, bool has_previously_converged,
+     bool& has_converged, bool& constraints_satisfied, bool& done,
+-    SolverBase::SolveResult& result,
+     std::vector<std::vector<std::complex<double>>>& solutions,
+-    SolutionSpan& next_solutions, std::vector<double>& step_magnitudes,
+-    std::ostream* stat_stream) {
++    SolutionSpan& next_solutions, std::vector<double>& step_magnitudes) {
+   constraints_satisfied =
+-      ApplyConstraints(iteration, time, has_previously_converged, result,
+-                       next_solutions, stat_stream);
++      ApplyConstraints(iteration, time, has_previously_converged,
++                       next_solutions);
+ 
+   double avg_squared_diff;
+   has_converged =
+@@ -342,15 +340,13 @@
+ template <typename VisMatrix>
+ SolverBase::SolveResult IterativeDiagonalSolverCuda<VisMatrix>::Solve(
+     const SolveData<VisMatrix>& data,
+-    std::vector<std::vector<DComplex>>& solutions, double time,
+-    std::ostream* stat_stream) {
++    std::vector<std::vector<DComplex>>& solutions, double time) {
+   PrepareConstraints();
+   context_->setCurrent();
+ 
+   const bool phase_only = GetPhaseOnly();
+   const double step_size = GetStepSize();
+ 
+-  SolveResult result;
+ 
+   /*
+    * Allocate buffers
+@@ -441,7 +437,7 @@
+       // Start iteration (dtod copies and kernel execution only)
+       PerformIteration<VisMatrix>(
+           phase_only, step_size, channel_block_data, *execute_stream_,
+-          NAntennas(), NSolutions(), NDirections(),
++          NAntennas(), NSubSolutions(), NDirections(),
+           gpu_buffers_.solution_map[buffer_id],
+           gpu_buffers_.solutions[buffer_id],
+           gpu_buffers_.next_solutions[buffer_id],
+@@ -475,21 +471,13 @@
+     // CPU-only postprocessing
+     nvtxRangeId_t nvtx_range_cpu = nvtxRangeStart("CPU");
+     PostProcessing(iteration, time, has_previously_converged, has_converged,
+-                   constraints_satisfied, done, result, solutions,
+-                   next_solutions, step_magnitudes, stat_stream);
++                   constraints_satisfied, done, solutions,
++                   next_solutions, step_magnitudes);
+     nvtxRangeEnd(nvtx_range_cpu);
+   } while (!done);
+ 
+-  // When we have not converged yet, we set the nr of iterations to the max+1,
+-  // so that non-converged iterations can be distinguished from converged ones.
+-  if (has_converged && constraints_satisfied) {
+-    result.iterations = iteration;
+-  } else {
+-    result.iterations = iteration + 1;
+-  }
+-
+   if (!keep_buffers_) DeallocateHostBuffers();
+-  return result;
++  return MakeResult(iteration, has_converged, constraints_satisfied);
+ }
+ 
+ template class IterativeDiagonalSolverCuda<aocommon::MC2x2F>;
+--- a/ddecal/gain_solvers/IterativeDiagonalSolverCuda.h
++++ b/ddecal/gain_solvers/IterativeDiagonalSolverCuda.h
+@@ -21,8 +21,7 @@
+  public:
+   IterativeDiagonalSolverCuda(bool keep_buffers = false);
+   SolveResult Solve(const SolveData<VisMatrix>& data,
+-                    std::vector<std::vector<DComplex>>& solutions, double time,
+-                    std::ostream* stat_stream) override;
++                    std::vector<std::vector<DComplex>>& solutions, double time) override;
+ 
+   size_t NSolutionPolarizations() const override { return 2; }
+ 
+@@ -44,11 +43,9 @@
+   void PostProcessing(size_t& iteration, double time,
+                       bool has_previously_converged, bool& has_converged,
+                       bool& constraints_satisfied, bool& done,
+-                      SolverBase::SolveResult& result,
+                       std::vector<std::vector<DComplex>>& solutions,
+                       SolutionSpan& next_solutions,
+-                      std::vector<double>& step_magnitudes,
+-                      std::ostream* stat_stream);
++                      std::vector<double>& step_magnitudes);
+ 
+   /// If this variable if false gpu buffers are not initialized
+   bool gpu_buffers_initialized_ = false;

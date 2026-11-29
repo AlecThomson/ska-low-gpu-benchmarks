@@ -93,7 +93,7 @@ module load apptainer
 ```
 
 ```bash
-apptainer registry login --username <github user> oras://ghcr.io
+apptainer registry login --username <github user> docker://ghcr.io
 ```
 
 ```bash
@@ -158,7 +158,7 @@ config/       array (AA2 + substation variants), observation, sizes (tiers/sweep
               (cluster, storage, containers, versions), skymodel (catalogue schema), pipeline_projection
 src/sksgpu/   telescope, skymodel, averaging, datasets, simulate, planner, runner, storage, slurm,
               parsers, validate, kernels, tasks/*, analysis/*
-containers/   Apptainer definitions, build.sh (used by the GitHub workflow) and pull.sh
+containers/   Dockerfiles (built with docker-bake.hcl by the GitHub workflow), smoke.sh, pull.sh
 docs/         methodology, smoke-test checklist
 results/      collected JSONL + reports (one directory per tier)
 ```

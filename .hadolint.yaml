@@ -1,0 +1,16 @@
+# hadolint configuration (https://github.com/hadolint/hadolint)
+ignored:
+  # Ubuntu packages come from the pinned base image's release; pinning each apt
+  # package version would break on every Ubuntu security update.
+  - DL3008
+  # COPY --from=<name> and FROM <name> refer to named build contexts supplied
+  # by docker-bake.hcl (e.g. casacore-src, core-build), which hadolint can't see.
+  - DL3022
+  - DL3006
+  # Every stage runs bash -o pipefail: SHELL is set in each Dockerfile's first
+  # stage (and in containers/base/Dockerfile's), and hadolint doesn't follow it
+  # into the stages derived from those, so it checks their RUN lines as POSIX sh.
+  - DL4006
+  - SC3011
+  - SC3014
+  - SC3054
