@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import gzip
+import http.server
+import json
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sksgpu import trecs
+from sksgpu.skymodel import add_faint, angular_separation_deg, completeness_flux, flux_at, synthetic
+
+from .conftest import needs_array
+
+README = """\
+VII/282       T-RECS (Bonaldi+, 2019)
+================================================================================
+File Summary:
+--------------------------------------------------------------------------------
+ FileName      Lrecl  Records   Explanations
+--------------------------------------------------------------------------------
+ReadMe            80        .   This file
+agn.dat           20        3   AGN catalogue
+sfg.dat           20        2   Star-forming galaxies
+extra.dat         10        1   Something else
+--------------------------------------------------------------------------------
+
+Byte-by-byte Description of file: agn.dat
+--------------------------------------------------------------------------------
+   Bytes Format Units   Label     Explanations
+--------------------------------------------------------------------------------
+   1-  9  F9.4  mJy     I150      Flux density at 150 MHz
+  11- 20  F10.4 mJy     I1400     Flux density at 1.4 GHz
+--------------------------------------------------------------------------------
+"""
+AGN = b"".join(f"{i:<20d}\n".encode() for i in range(3))  # 3 x (20 + 1) bytes
+SFG = b"".join(f"{i:<20d}\n".encode() for i in range(2))
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    """Serves ReadMe, agn.dat (with Range support) and sfg.dat only gzipped."""
+
+    files = {
+        "/VII/282/ReadMe": README.encode(),
+        "/VII/282/agn.dat": AGN,
+        "/VII/282/sfg.dat.gz": gzip.compress(SFG),
+    }
+    requests: list[str] = []
+
+    def do_GET(self):  # noqa: N802
+        Handler.requests.append(self.path)
+        body = self.files.get(self.path)
+        if body is None:
+            self.send_error(404)
+            return
+        start = 0
+        rng = self.headers.get("Range")
+        if rng:
+            start = int(rng.split("=")[1].split("-")[0])
+            self.send_response(206)
+        else:
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(body) - start))
+        self.end_headers()
+        self.wfile.write(body[start:])
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def server():
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    Handler.requests = []
+    yield f"http://127.0.0.1:{httpd.server_address[1]}/VII/282/"
+    httpd.shutdown()
+
+
+def test_readme_parsing():
+    files = trecs.parse_file_summary(README)
+    assert [f.name for f in files] == ["agn.dat", "sfg.dat", "extra.dat"]
+    assert files[0].expected_bytes == 63 and files[2].explanation == "Something else"
+    assert trecs.readme_columns(README, "agn.dat") == ["I150", "I1400"]
+    assert [f.name for f in trecs.choose_files(files, None)] == ["agn.dat", "sfg.dat"]
+    assert [f.name for f in trecs.choose_files(files, ["extra*"])] == ["extra.dat"]
+    with pytest.raises(ValueError, match="nope"):
+        trecs.choose_files(files, ["nope.dat"])
+
+
+def test_fetch_downloads_checks_and_records(server, tmp_path):
+    listing = trecs.fetch(tmp_path, server, list_only=True)
+    assert listing["chosen"] == ["agn.dat", "sfg.dat"] and not (tmp_path / "agn.dat").exists()
+    # A partial agn.dat is resumed with a Range request.
+    (tmp_path / "agn.dat.partial").write_bytes(AGN[:10])
+    record = trecs.fetch(tmp_path, server)
+    assert (tmp_path / "agn.dat").read_bytes() == AGN
+    assert (tmp_path / "sfg.dat").read_bytes() == SFG  # fetched as .gz, unpacked
+    assert not (tmp_path / "sfg.dat.gz").exists() and not (tmp_path / "agn.dat.partial").exists()
+    source = json.loads((tmp_path / "SOURCE.json").read_text())
+    assert source == record and set(source["files"]) == {"agn.dat", "sfg.dat"}
+    assert source["files"]["agn.dat"]["bytes"] == 63 and len(source["files"]["agn.dat"]["sha256"]) == 64
+    # Already complete: not downloaded again.
+    Handler.requests = []
+    trecs.fetch(tmp_path, server, ["agn.dat"])
+    assert Handler.requests == ["/VII/282/ReadMe"]
+
+
+def _trecs_table(n=2000, side=2.0, seed=3):
+    from astropy.table import Table
+
+    rng = np.random.default_rng(seed)
+    s150 = 1e-3 * (1 - rng.uniform(0, 1, n)) ** (-1 / 1.5)  # mJy: 1 uJy upwards
+    return Table(
+        {
+            "ID_cont": np.arange(n),
+            "I150": s150,
+            "I325": s150 * (325 / 150) ** -0.7,
+            "I1400": s150 * (1400 / 150) ** -0.7,
+            "P150": s150 * 0.01,
+            "x_coord": rng.uniform(-side / 2, side / 2, n),
+            "y_coord": rng.uniform(-side / 2, side / 2, n),
+            "bmaj": rng.uniform(0, 3, n),
+            "bmin": rng.uniform(0, 1, n),
+            "PA": rng.uniform(0, 180, n),
+        }
+    )
+
+
+def test_flux_columns_and_skymodel():
+    assert trecs.flux_columns(["I150", "I1400", "P150", "I20T", "x_coord"]) == {
+        150e6: "I150",
+        1400e6: "I1400",
+        20e12: "I20T",
+    }
+    t = _trecs_table(50)
+    sky = trecs.to_skymodel(t, {})
+    assert np.allclose(sky.alpha, -0.7) and np.allclose(sky.ref_freq_hz, 150e6)
+    assert np.allclose(sky.flux_jy, np.asarray(t["I150"]) * 1e-3)
+    assert np.allclose(sky.ra_deg, t["x_coord"]) and np.allclose(sky.major_arcsec, t["bmaj"])
+    # Extrapolated below T-RECS's lowest frequency with the fitted index.
+    assert np.allclose(flux_at(sky, 75e6), sky.flux_jy * 2**0.7)
+
+
+def test_read_fits_and_cds_formats(tmp_path):
+    t = _trecs_table(20)
+    t.write(tmp_path / "cat.fits")
+    assert len(trecs.read_table(tmp_path / "cat.fits")) == 20
+    t["I150", "I325", "x_coord", "y_coord"].write(tmp_path / "cat.dat", format="ascii.mrt")
+    back = trecs.read_table(tmp_path / "cat.dat")
+    assert len(back) == 20 and np.allclose(back["I150"], t["I150"], rtol=1e-3)
+
+
+def test_place_tiles_the_patch_over_the_field():
+    sky = trecs.to_skymodel(_trecs_table(4000, side=2.0), {})
+    placed = trecs.place(sky, 2.0, ra0=0.0, dec0=-27.0, radius_deg=5.0)
+    sep = angular_separation_deg(placed.ra_deg, placed.dec_deg, 0.0, -27.0)
+    assert sep.max() <= 5.0 + 0.1
+    # The source density (per deg^2 of tangent plane) is kept: ~1000 / deg^2.
+    density = len(placed) / (np.pi * 5.0**2)
+    assert 850 < density < 1100
+    assert len(placed) > 10 * len(sky) / 2  # many tiles
+    assert len(set(placed.name)) == len(placed)
+
+
+def test_completeness_flux_finds_the_turnover():
+    rng = np.random.default_rng(1)
+    s = 0.005 * (1 - rng.uniform(0, 1, 200_000)) ** (-1 / 1.5)  # N(>S) ~ S^-1.5 from 5 mJy
+    keep = rng.uniform(0, 1, len(s)) < np.clip((s / 0.05) ** 4, 0, 1)  # incomplete below 50 mJy
+    s_c = completeness_flux(s[keep])
+    assert 0.035 < s_c < 0.07
+    assert completeness_flux(s[:50]) is None  # too few to tell
+
+
+def test_add_faint_no_double_counting_and_budget():
+    bright = synthetic(3000, 0.0, -27.0, 5.0, seed=2)  # 0.05-50 Jy power law
+    faint_sky = trecs.place(trecs.to_skymodel(_trecs_table(20000, side=2.0), {}), 2.0, 0.0, -27.0, 5.0)
+    merged, meta = add_faint(bright, faint_sky, budget=6000, freq_hz=200e6, completeness_jy=0.1)
+    s_m = flux_at(merged, 200e6)
+    n_cat = meta["catalogue_kept"]
+    assert meta["completeness_jy"] == 0.1 and len(merged) == 6000 == meta["merged_components"]
+    assert np.all(s_m[:n_cat] >= 0.1) and np.all(s_m[n_cat:] < 0.1)  # catalogue above, T-RECS below
+    assert meta["floor_jy"] == pytest.approx(s_m[n_cat:].min())
+    assert meta["faint_added"] == 6000 - n_cat
+    # An explicit floor stops earlier than the budget.
+    m2, meta2 = add_faint(bright, faint_sky, budget=10**6, freq_hz=200e6, completeness_jy=0.1, floor_jy=0.01)
+    assert np.all(flux_at(m2, 200e6)[meta2["catalogue_kept"] :] >= 0.01)
+    # Estimated S_c when not given (the synthetic catalogue is complete to its 50 mJy minimum).
+    _, meta3 = add_faint(bright, faint_sky, budget=5000, freq_hz=200e6)
+    assert meta3["completeness_jy"] == meta3["completeness_jy_estimated"] > 0.03
+
+
+@needs_array
+def test_sky_command_with_trecs(cfg, env_dirs, tmp_path):
+    from sksgpu.cli import cmd_sky
+
+    tdir = tmp_path / "trecs"
+    tdir.mkdir()
+    _trecs_table(5000, side=4.0).write(tdir / "trecs_cont.fits")
+    c = cfg.with_overrides({"skymodel": {"trecs": {"dir": str(tdir)}}})
+    c = c.with_overrides({"tools": {"storage": {"archive": str(env_dirs["scratch"] / "sksgpu")}}})
+    import argparse
+
+    assert cmd_sky(c, argparse.Namespace(tier="S", sky="trecs")) == 0
+    out = Path(c.storage["archive"]) / "skymodels"
+    meta = json.loads((out / "skymodel_meta.json").read_text())
+    assert meta["sky_source"] == "trecs" and meta["trecs_components"] == 5000
+    assert (out / "sim.osm").exists() and meta["n_sim"] >= 500

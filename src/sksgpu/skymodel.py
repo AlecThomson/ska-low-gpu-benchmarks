@@ -1,7 +1,10 @@
 """One sky model, written for every tool (OSKAR, DP3/BBS, hyperdrive).
 
-The source catalogue is the pre-release GLEAM-X catalogue, which is RESTRICTED
-DATA. This module therefore:
+The sky comes from a source catalogue (e.g. a pre-release GLEAM-X catalogue,
+which is RESTRICTED DATA), from the public T-RECS simulation
+(:mod:`sksgpu.trecs`), or from both: T-RECS supplies the faint population
+below the catalogue's completeness limit (:func:`add_faint`). For a restricted
+catalogue this module:
 
 * only reads the columns named in ``config/skymodel.yaml``;
 * never logs, prints or returns catalogue rows. Logs and metadata hold only
@@ -238,6 +241,96 @@ def synthetic(n: int, ra0: float, dec0: float, radius_deg: float, seed: int = 1)
         u_jy=np.zeros(n),
         v_jy=np.zeros(n),
     )
+
+
+# ---------------------------------------------------------------------------
+# Faint population under a catalogue
+# ---------------------------------------------------------------------------
+def concat(*skies: SkyModel) -> SkyModel:
+    return SkyModel(
+        **{f.name: np.concatenate([np.asarray(getattr(s, f.name)) for s in skies]) for f in fields(SkyModel)}
+    )
+
+
+def completeness_flux(flux_jy: np.ndarray, dex: float = 0.1, min_sources: int = 200) -> float | None:
+    """A catalogue's completeness flux: the turnover of its differential counts dN/dlogS.
+
+    Counts rise towards fainter fluxes until incompleteness sets in, so the
+    peak of the log-binned histogram marks where the catalogue stops being
+    complete. Returns the centre of the peak bin (Jy), or None with too few
+    sources to tell. Only aggregate numbers leave this function.
+    """
+    s = np.asarray(flux_jy, dtype=float)
+    s = s[np.isfinite(s) & (s > 0)]
+    if len(s) < min_sources:
+        return None
+    lo, hi = np.log10(s.min()), np.log10(s.max())
+    edges = np.arange(lo, hi + dex, dex)
+    if len(edges) < 3:
+        return None
+    counts, edges = np.histogram(np.log10(s), bins=edges)
+    k = int(np.argmax(counts))
+    return float(10 ** (0.5 * (edges[k] + edges[k + 1])))
+
+
+def add_faint(
+    bright: SkyModel,
+    faint: SkyModel,
+    budget: int,
+    freq_hz: float,
+    completeness_jy: float | None = None,
+    floor_jy: float | None = None,
+) -> tuple[SkyModel, dict]:
+    """Merge a faint population (T-RECS) under a bright catalogue, without double counting.
+
+    * Above the completeness flux S_c (estimated from ``bright`` unless given)
+      the sky is the catalogue; below it, the faint population. Catalogue
+      sources fainter than S_c (where it is incomplete) are dropped from the
+      merged sky.
+    * The faint sources are added brightest first until the merged sky holds
+      ``budget`` components, or down to ``floor_jy`` if given (still capped by
+      the budget). The faintest flux added is reported as the floor.
+
+    Fluxes are compared at ``freq_hz``. Returns the merged sky and aggregate
+    metadata (S_c, floor, counts).
+    """
+    s_bright = flux_at(bright, freq_hz)
+    est = completeness_flux(s_bright)
+    s_c = float(completeness_jy) if completeness_jy else est
+    meta = {"faint_freq_hz": freq_hz, "completeness_jy_estimated": est}
+    if s_c is None:
+        log.warning("too few catalogue sources to estimate its completeness; no faint layer added")
+        meta.update(completeness_jy=None, faint_added=0, floor_jy=None)
+        return bright, meta
+    keep_bright = bright.take(np.flatnonzero(s_bright >= s_c))
+    s_faint = flux_at(faint, freq_hz)
+    cand = np.flatnonzero(s_faint < s_c)
+    if floor_jy:
+        cand = cand[s_faint[cand] >= float(floor_jy)]
+    order = cand[np.argsort(-s_faint[cand], kind="stable")]
+    room = max(0, int(budget) - len(keep_bright))
+    order = order[:room]
+    added = faint.take(order)
+    floor = float(s_faint[order[-1]]) if len(order) else None
+    merged = concat(keep_bright, added)
+    meta.update(
+        completeness_jy=s_c,
+        floor_jy=floor,
+        catalogue_kept=len(keep_bright),
+        catalogue_dropped_below_completeness=len(bright) - len(keep_bright),
+        faint_available_below_completeness=int(len(cand)),
+        faint_added=len(added),
+        merged_components=len(merged),
+    )
+    log.info(
+        "faint layer: S_c=%.3g Jy at %.0f MHz, floor=%s Jy, %d catalogue + %d faint components",
+        s_c,
+        freq_hz / 1e6,
+        f"{floor:.3g}" if floor else "-",
+        len(keep_bright),
+        len(added),
+    )
+    return merged, meta
 
 
 # ---------------------------------------------------------------------------

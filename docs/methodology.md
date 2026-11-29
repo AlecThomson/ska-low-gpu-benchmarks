@@ -98,9 +98,40 @@ and the report then shows release and optimised numbers side by side.
   to AA* and AA4 with baselines ∝ N². These are projections from fits; the report
   says so.
 
+## The sky
+
+The simulated sky comes from one of three sources (`skymodel.source`, or `--sky`):
+
+- **`trecs`** (default): the public T-RECS simulation of star-forming galaxies
+  and AGN (Bonaldi et al. 2019), downloaded with `sksgpu trecs fetch`. Fluxes
+  are given at 150 MHz and above; each source's spectrum is the power law
+  through its two lowest frequencies, extrapolated below 150 MHz. The
+  published catalogues cover less area than a wide SKA-Low field (substations
+  widen it to roughly 10-15 degrees at 100 MHz), so the patch is tiled over
+  the field with random rotations and flips. Repeated sources matter for
+  imaging, not for timing.
+- **`catalogue`**: a source catalogue of your own, e.g. a pre-release
+  GLEAM-X catalogue (restricted; see below). With `faint.enabled`, T-RECS adds
+  the faint population under it, with limits found at run time:
+  - the catalogue's completeness flux S_c is the turnover of its differential
+    counts dN/dlogS over the field at `ref_freq_hz`; above S_c the sky is the
+    catalogue, below it T-RECS, so nothing is counted twice;
+  - the floor follows from the source budget (`selection.max_components_sim`):
+    T-RECS sources are added brightest first until the sky holds that many.
+
+  Both numbers are recorded in `skymodel_meta.json`. Calibration models stay
+  the brightest N catalogue sources, as in practice: the faint flux is the
+  unmodelled sky a real calibration faces.
+- **`synthetic`**: random power-law sources, for offline tests only.
+
+Runtime depends on how many components there are, not how bright they are,
+so the parametric results hold for any of them. The faint layer makes the
+data more realistic (unmodelled flux affects how many iterations calibration
+needs) and gives the predict sweep a realistic top end.
+
 ## Restricted data
 
-The pre-release GLEAM-X catalogue never enters the repository, logs or results.
+A restricted catalogue (such as a pre-release GLEAM-X catalogue) never enters the repository, logs or results.
 `skymodel.py` reads only the configured columns, and logs only counts, flux
 totals and a SHA-256. Tests use a synthetic catalogue with the same schema.
 `.gitignore` blocks catalogue and sky-model files.

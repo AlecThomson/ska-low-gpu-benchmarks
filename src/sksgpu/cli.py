@@ -3,7 +3,8 @@
 Typical flow on a Slurm cluster with CPU and GPU nodes::
 
     sksgpu preflight --tier S              # configs, env vars, containers, beam data, account
-    sksgpu smoke --synthetic-sky           # tiny end-to-end run inside an salloc on a GPU node
+    sksgpu trecs fetch                     # once, on a node with internet: the public T-RECS sky
+    sksgpu smoke                           # tiny end-to-end run inside an salloc on a GPU node
     sksgpu arrays --tier M                 # telescope models
     sksgpu sky --tier M                    # sky models from the catalogue (restricted data)
     sksgpu sim --tier M                    # simulate + corrupt + check datasets (GPU job)
@@ -20,7 +21,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from .config import Config, ConfigError, optional_env, unexpanded_vars
+from .config import Config, ConfigError, as_bool, optional_env, unexpanded_vars
 
 log = logging.getLogger("sksgpu")
 REPO = Path(__file__).resolve().parents[2]
@@ -113,12 +114,18 @@ def cmd_preflight(cfg: Config, args) -> int:
         needed = needed_for in beams or (plan and any(s.task == "beam" for s in plan.specs))
         if needed and (unexpanded_vars(v) or not Path(v).exists()):
             problems.append(f"beam_data.{key} = {v} missing (needed for {needed_for})")
-    if not args.synthetic_sky:
+    src = sky_source(cfg, args)
+    faint_on = src == "catalogue" and as_bool((cfg.skymodel.get("faint") or {}).get("enabled"))
+    if src == "trecs" or faint_on:
+        tdir = (cfg.skymodel.get("trecs") or {}).get("dir", "")
+        if unexpanded_vars(tdir) or not Path(tdir).is_dir() or not any(Path(tdir).iterdir()):
+            problems.append(f"T-RECS directory {tdir} is missing or empty (run `sksgpu trecs fetch`)")
+    if src == "catalogue":
         from .skymodel import catalogue_colnames, check_columns
 
         cat = cfg.skymodel.get("catalogue", "")
         if unexpanded_vars(cat) or not Path(cat).exists():
-            problems.append(f"catalogue {cat} not found (export SKSGPU_CATALOGUE, or use --synthetic-sky)")
+            problems.append(f"catalogue {cat} not found (export SKSGPU_CATALOGUE, or use --sky trecs)")
         else:
             try:
                 missing = check_columns(cfg.skymodel, catalogue_colnames(cfg.skymodel))
@@ -174,33 +181,100 @@ def cmd_arrays(cfg: Config, args) -> int:
     return 0
 
 
+SKY_SOURCES = ("trecs", "catalogue", "synthetic")
+
+
+def sky_source(cfg: Config, args) -> str:
+    """trecs | catalogue | synthetic: `--sky`, `--synthetic-sky`, else skymodel.source."""
+    if getattr(args, "synthetic_sky", False):
+        return "synthetic"
+    src = getattr(args, "sky", None) or str(cfg.skymodel.get("source") or "trecs")
+    if src not in SKY_SOURCES:
+        raise ConfigError(f"skymodel.source must be one of {', '.join(SKY_SOURCES)}, not {src!r}")
+    return src
+
+
+def trecs_sky(cfg: Config, ra0: float, dec0: float, radius_deg: float):
+    """The T-RECS catalogue placed (and tiled) over the field."""
+    from . import trecs
+
+    tsky, side, meta = trecs.load(cfg.skymodel.get("trecs") or {})
+    return trecs.place(tsky, side, ra0, dec0, radius_deg), meta
+
+
 def cmd_sky(cfg: Config, args) -> int:
     from .planner import build_plan, required_sky_sizes
-    from .skymodel import brightest, load_catalogue, select_region, synthetic, write_all
+    from .skymodel import add_faint, brightest, load_catalogue, select_region, synthetic, write_all
 
     sc = cfg.skymodel.get("selection") or {}
     pc = cfg.observation["phase_centre"]
+    ra0, dec0, radius = pc["ra_deg"], pc["dec_deg"], float(sc.get("radius_deg", 20))
     plan = build_plan(cfg, args.tier)
     sizes = required_sky_sizes(plan)
-    if args.synthetic_sky:
-        n = max([int(sc.get("max_components_sim", 20000)) if args.tier != "S" else 500, *sizes])
-        sky = synthetic(n, pc["ra_deg"], pc["dec_deg"], float(sc.get("radius_deg", 20)))
+    # The simulation sky's size: the source budget (small for the smoke tier).
+    budget = int(sc.get("max_components_sim", 200000))
+    if args.tier == "S":
+        budget = max([500, *sizes])
+    src = sky_source(cfg, args)
+    if src == "synthetic":
+        sky = synthetic(budget, ra0, dec0, radius)
         meta = {"synthetic": True, **sky.stats()}
+        sim_sky = sky
+    elif src == "trecs":
+        sky, meta = trecs_sky(cfg, ra0, dec0, radius)
+        sim_sky = sky
     else:
         sky, meta = load_catalogue(cfg.skymodel)
-        sky = select_region(
-            sky, pc["ra_deg"], pc["dec_deg"], float(sc.get("radius_deg", 20)), float(sc.get("min_flux_jy", 0))
-        )
-    sim = brightest(sky, int(sc.get("max_components_sim", 200000)))
+        sky = select_region(sky, ra0, dec0, radius, float(sc.get("min_flux_jy", 0)))
+        sim_sky = sky
+        faint = cfg.skymodel.get("faint") or {}
+        if as_bool(faint.get("enabled")):
+            tsky, tmeta = trecs_sky(cfg, ra0, dec0, radius)
+            sim_sky, fmeta = add_faint(
+                sky,
+                tsky,
+                budget,
+                float(cfg.skymodel.get("ref_freq_hz", 200e6)),
+                completeness_jy=faint.get("completeness_jy"),
+                floor_jy=faint.get("floor_jy"),
+            )
+            meta.update(tmeta, **fmeta)
+    meta["sky_source"] = src
+    sim = brightest(sim_sky, budget)
     out = sky_dir(cfg)
     write_all(sim, out / "sim")
+    # Calibration (and predict) models: the brightest N of the catalogue, as in
+    # practice; from the merged sky only when the catalogue has too few.
+    from_merged = []
     for n in sizes:
-        write_all(brightest(sky, n), out / f"cal_{n}")
-    meta.update(n_sim=len(sim), cal_sizes=sizes)
-    (out / "skymodel_meta.json").write_text(json.dumps(meta, indent=1))
-    print(f"sky models written to {out}: sim={len(sim)} components, cal sizes={sizes}")
-    if len(sky) < max(sizes, default=0):
-        print(f"  warning: only {len(sky)} components available; largest cal model is smaller than requested")
+        base = sky if len(sky) >= n or sim_sky is sky else sim_sky
+        if base is not sky:
+            from_merged.append(n)
+        write_all(brightest(base, n), out / f"cal_{n}")
+    meta.update(n_sim=len(sim), cal_sizes=sizes, cal_sizes_from_merged_sky=from_merged)
+    (out / "skymodel_meta.json").write_text(json.dumps(meta, indent=1, default=str))
+    print(f"sky models ({src}) written to {out}: sim={len(sim)} components, cal sizes={sizes}")
+    if "completeness_jy" in meta:
+        print(
+            f"  faint layer: completeness {meta['completeness_jy']} Jy, floor {meta.get('floor_jy')} Jy, "
+            f"{meta.get('faint_added', 0)} T-RECS sources added"
+        )
+    if len(sim_sky) < max(sizes, default=0):
+        print(
+            f"  warning: only {len(sim_sky)} components available; "
+            "largest cal model is smaller than requested"
+        )
+    return 0
+
+
+def cmd_trecs(cfg: Config, args) -> int:
+    from . import trecs
+
+    tcfg = cfg.skymodel.get("trecs") or {}
+    dest = Path(args.dest or tcfg.get("dir") or "")
+    if "${" in str(dest) or not str(dest):
+        raise ConfigError("no destination: set SKSGPU_DATA (or skymodel trecs.dir), or pass --dest")
+    trecs.fetch(dest, args.url or tcfg.get("cds_url") or trecs.CDS_URL, args.files, list_only=args.list)
     return 0
 
 
@@ -435,7 +509,7 @@ def cmd_submit(cfg: Config, args) -> int:
             if not args.dry_run:
                 return 1
     exe = slurm.sksgpu_command(code_dir)
-    sky = " --synthetic-sky" if args.synthetic_sky else ""
+    sky = f" --sky {sky_source(cfg, args)}"
     steps = ["sim", "arrays"] if args.step == "all" else [args.step]
     dependency = f"afterok:{args.after}" if args.after else None
     for step in steps:
@@ -567,11 +641,12 @@ def cmd_smoke(cfg: Config, args) -> int:
         steps.append((name, rc))
         return rc
 
-    pre = argparse.Namespace(tier=tier, device=args.device, synthetic_sky=args.synthetic_sky, submit=False)
+    src = sky_source(cfg, args)
+    pre = argparse.Namespace(tier=tier, device=args.device, sky=src, submit=False)
     step("preflight", lambda: cmd_preflight(cfg, pre))
     if not args.skip_sim:
         step("arrays", lambda: cmd_arrays(cfg, argparse.Namespace(tier=tier, variant=None)))
-        step("sky", lambda: cmd_sky(cfg, argparse.Namespace(tier=tier, synthetic_sky=args.synthetic_sky)))
+        step("sky", lambda: cmd_sky(cfg, argparse.Namespace(tier=tier, sky=src)))
         no_gpu = args.device == "cpu"
         step(
             "sim",
@@ -607,6 +682,16 @@ def cmd_smoke(cfg: Config, args) -> int:
 
 
 # ---------------------------------------------------------------------------
+def add_sky_args(sp) -> None:
+    sp.add_argument(
+        "--sky",
+        choices=SKY_SOURCES,
+        help="simulated sky: trecs (public), catalogue (+ T-RECS faint layer if enabled), "
+        "or synthetic (random); default: skymodel.source",
+    )
+    sp.add_argument("--synthetic-sky", action="store_true", help="same as --sky synthetic")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="sksgpu", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -624,14 +709,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = tiered("preflight", cmd_preflight, "check configs, env, containers, beam data, catalogue header")
     sp.add_argument("--device", choices=["cpu", "gpu", "all"])
-    sp.add_argument("--synthetic-sky", action="store_true")
+    add_sky_args(sp)
     sp.add_argument("--submit", action="store_true", help="also check what `submit` needs")
 
     sp = tiered("arrays", cmd_arrays, "write OSKAR telescope models")
     sp.add_argument("--variant", action="append")
 
-    sp = tiered("sky", cmd_sky, "build sky models (catalogue or --synthetic-sky)")
-    sp.add_argument("--synthetic-sky", action="store_true")
+    sp = tiered("sky", cmd_sky, "build sky models (T-RECS, catalogue, or synthetic)")
+    add_sky_args(sp)
+
+    sp = sub.add_parser(
+        "trecs", help="download the public T-RECS catalogues (CDS); run on a node with internet"
+    )
+    sp.add_argument("action", choices=["fetch"])
+    sp.add_argument("--dest", help="directory (default: skymodel trecs.dir)")
+    sp.add_argument(
+        "--files", nargs="+", help="file names or glob patterns (default: the AGN and SFG catalogues)"
+    )
+    sp.add_argument("--url", help="catalogue base URL (default: skymodel trecs.cds_url)")
+    sp.add_argument("--list", action="store_true", help="only list the files and their columns")
+    sp.set_defaults(func=cmd_trecs)
 
     sp = tiered("sim", cmd_sim, "simulate, corrupt and check datasets")
     sp.add_argument("--task", action="append")
@@ -679,9 +776,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument("--task", action="append")
     sp.add_argument("--device", choices=["cpu", "gpu"], help="only this device's array")
-    sp.add_argument(
-        "--synthetic-sky", action="store_true", help="smoke/sim: use a random sky, not the catalogue"
-    )
+    add_sky_args(sp)
     sp.add_argument("--after", help="job id the first submitted job should wait for (afterok)")
     sp.add_argument("--dry-run", action="store_true")
 
@@ -699,7 +794,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("smoke", help="tiny end-to-end run (tier S) with a pass/fail matrix")
     sp.add_argument("--device", choices=["cpu", "gpu", "all"], default="all")
-    sp.add_argument("--synthetic-sky", action="store_true")
+    add_sky_args(sp)
     sp.add_argument("--skip-sim", action="store_true")
     sp.add_argument("--force", action="store_true", help="re-simulate even if datasets exist")
     sp.set_defaults(func=cmd_smoke, tier="S")

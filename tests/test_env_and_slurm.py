@@ -181,7 +181,7 @@ def test_submit_all_dry_run(cfg, tmp_path, monkeypatch, capsys):
     cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
     assert "--partition" not in cpu and "--exclusive" not in cpu
     assert main(["--env-file", str(env), "submit", "--step", "smoke", "--synthetic-sky", "--dry-run"]) == 0
-    assert "sksgpu smoke --synthetic-sky" in (jobs / "sksgpu-smoke.sbatch").read_text()
+    assert "sksgpu smoke --sky synthetic" in (jobs / "sksgpu-smoke.sbatch").read_text()
 
 
 def test_module_list_and_venv_check(cfg, tmp_path, monkeypatch):

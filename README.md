@@ -97,12 +97,25 @@ CPUs, rebuild with `MARCH` set):
 containers/pull.sh
 ```
 
-**3. Smoke test.** This is a tiny simulation that runs every task once and
+**3. The sky.** By default the simulated sky is the public
+[T-RECS](https://github.com/abonaldi/TRECS) simulation (Bonaldi et al. 2019),
+so the benchmark needs no restricted data. Download its CDS release once, on
+the login node:
+
+```bash
+uv run sksgpu trecs fetch          # --list to see the files and their columns first
+```
+
+With a catalogue of your own (`--sky catalogue`, or `SKSGPU_SKY_SOURCE=catalogue`),
+T-RECS can also supply the faint population below the catalogue's
+completeness limit (`SKSGPU_FAINT=true`; see [docs/methodology.md](docs/methodology.md)).
+
+**4. Smoke test.** This is a tiny simulation that runs every task once and
 writes a pass/fail matrix to the job log. It catches configuration and
 data-assumption mistakes in minutes:
 
 ```bash
-uv run sksgpu submit --step smoke --synthetic-sky   # then without --synthetic-sky to exercise the catalogue path
+uv run sksgpu submit --step smoke                   # T-RECS sky; --sky catalogue for your catalogue
 ```
 
 The job runs `sksgpu smoke` on a GPU node. To run it interactively instead:
@@ -112,10 +125,10 @@ salloc -A <account> -p <gpu partition> --gres=gpu:1 -c 16 --mem=32G -t 1:00:00
 ```
 
 ```bash
-uv run sksgpu smoke --synthetic-sky
+uv run sksgpu smoke
 ```
 
-**4. Run a tier.** `M` is the main benchmark, `L` adds bigger points:
+**5. Run a tier.** `M` is the main benchmark, `L` adds bigger points:
 
 ```bash
 uv run sksgpu plan --tier M               # runs, datasets and their sizes
@@ -131,7 +144,7 @@ uv run sksgpu submit --step all --tier M
 
 `--step sim` and `--step arrays` submit the parts separately.
 
-**5. Collect and report:**
+**6. Collect and report:**
 
 ```bash
 uv run sksgpu collect --tier M            # scratch -> results/M (git-tracked)
@@ -168,4 +181,4 @@ uv run pytest
 ```
 
 The tests run anywhere, without GPUs or tools. They use synthetic data and a
-hand-built Measurement Set, and never the GLEAM-X catalogue.
+hand-built Measurement Set, and never a restricted catalogue.

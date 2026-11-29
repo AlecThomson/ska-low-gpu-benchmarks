@@ -11,6 +11,12 @@
 # Every key under `columns` maps an internal field to a catalogue column.
 # Optional fields can be null.
 
+# Where the simulated sky comes from (override per run with `--sky`):
+#   trecs      the public T-RECS simulation (the `trecs` block); no restricted data
+#   catalogue  the catalogue below (+ T-RECS under it if `faint.enabled`)
+#   synthetic  random power-law sources (offline tests only)
+source: ${SKSGPU_SKY_SOURCE:-trecs}
+
 catalogue: ${SKSGPU_CATALOGUE}
 format: fits                  # fits | votable | csv (anything astropy.table reads)
 hdu: 1
@@ -49,3 +55,31 @@ selection:
   max_components_sim: 200000
   # Calibration and predict models: the brightest N components. N is a sweep axis (sizes.yaml).
   rank_by: intrinsic          # brightest by intrinsic flux (only option implemented so far)
+
+# T-RECS (Bonaldi et al. 2019): public simulated radio sources. Fetch the CDS
+# release with `sksgpu trecs fetch` (on a node with internet access), or run
+# the T-RECS code (https://github.com/abonaldi/TRECS) for a larger area and
+# put its FITS output in `dir`.
+trecs:
+  dir: ${SKSGPU_DATA}/sksgpu/trecs   # or set it in config/skymodel.local.yaml
+  cds_url: https://cdsarc.cds.unistra.fr/ftp/VII/282/
+  files: []                   # catalogue files in `dir`; empty: all of them
+  # Column names for catalogues whose names differ from T-RECS's FITS output
+  # (`sksgpu trecs fetch` prints each file's columns). Defaults: fluxes I<MHz>
+  # in mJy; x_coord/y_coord (or longitude/latitude); bmaj/bmin or size; PA.
+  columns: {}
+  #   flux_mjy: {150.0e+6: I150, 325.0e+6: I325}
+  patch_side_deg: null        # side of the catalogue patch; null: from the positions
+  default_alpha: -0.7         # spectral index when only one flux column exists
+  point_below_arcsec: 5.0     # most T-RECS sources are far smaller than SKA-Low's resolution
+
+# The faint population under the catalogue (source: catalogue only).
+faint:
+  enabled: ${SKSGPU_FAINT:-false}
+  # Found at run time unless set: S_c from the turnover of the catalogue's
+  # dN/dlogS over the field at ref_freq_hz; the floor from the source budget
+  # (the simulation sky's size, selection.max_components_sim). Both are
+  # recorded in skymodel_meta.json.
+  completeness_jy: null
+  floor_jy: null
+

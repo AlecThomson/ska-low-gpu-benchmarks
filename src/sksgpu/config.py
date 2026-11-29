@@ -81,6 +81,13 @@ def optional_env(value: Any) -> str | None:
     return None if not text or unexpanded_vars(text) else text
 
 
+def as_bool(value: Any) -> bool:
+    """A config flag that may come from the environment as a string ("true", "1", "yes", ...)."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def parse_dotenv(text: str) -> dict[str, str]:
     """Parse ``KEY=VALUE`` lines (``export`` prefix, quotes and ``#`` comments allowed).
 
