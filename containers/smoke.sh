@@ -103,7 +103,8 @@ case "${name}" in
         check "aoflagger" "AOFlagger" aoflagger --version
         ;;
     oskar)
-        check "OSKAR" "OSKAR" oskar_sim_interferometer --version
+        # prints just the version (e.g. "2.13.1-dev") and exits 1
+        check "OSKAR" "^2\.[0-9]+\.[0-9]+" oskar_sim_interferometer --version
         ;;
     hyperdrive | hyperdrive-opt)
         check "hyperdrive" "hyperdrive" hyperdrive --version
