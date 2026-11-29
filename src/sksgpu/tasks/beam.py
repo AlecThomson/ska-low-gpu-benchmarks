@@ -17,8 +17,8 @@ SCRIPT = "/opt/mwa_hyperbeam/benches/ska_benchmark.py"
 
 
 def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
-    """One run per device: the CPU run (on CPU nodes) contributes the CPU and
-    EveryBeam numbers, the GPU run (on GPU nodes) the GPU numbers."""
+    """One run per device: the CPU run (on a CPU node) contributes the CPU and
+    EveryBeam numbers, the GPU run (on a GPU node) the GPU numbers."""
     n_dir = int(point.get("n_dir", 10000))
     freq = float(cfg.observation["frequency"]["start_hz"]) + float(point["bandwidth_hz"]) / 2
     out = []

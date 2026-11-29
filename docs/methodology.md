@@ -51,8 +51,8 @@ volumes are what a real smearing-limited AA2 averaging step would produce.
 - **Beam code control.** hyperdrive with `--beam-type everybeam` uses the same
   beam code as DP3. Comparing it with hyperdrive's native beam separates
   beam-implementation speed from predict/solve speed.
-- **Same CPU budget.** CPU runs (CPU nodes, `cpu`) and GPU runs (GPU nodes, `gpu`)
-  get the same number of cores (32); the GPU run adds one GPU. Nodes aren't
+- **Same CPU budget.** CPU runs (on the CPU nodes) and GPU runs (on the GPU
+  nodes) get the same number of cores (32); the GPU run adds one GPU. Nodes aren't
   allocated exclusively, so each run records the node's load average. Every row
   also records the CPU and GPU model, the cores and GPUs allocated, and the
   image's compiler flags (`/opt/sksgpu-build.json`).
@@ -68,8 +68,8 @@ volumes are what a real smearing-limited AA2 averaging step would produce.
   inversion/prediction, DP3 step breakdown, hyperdrive stages) are recorded as
   well, along with GPU utilisation, power and energy, and CPU package energy
   (RAPL) where readable.
-- **I/O.** Datasets are staged from `$SKSGPU_DATA` to node-local `$SKSGPU_LOCAL`
-  before timing. A DP3 read-only pass on each dataset gives the I/O floor.
+- **I/O.** Datasets are staged from the shared disk (`storage.archive`) to
+  node-local storage (`storage.fast`) before timing. A DP3 read-only pass on each dataset gives the I/O floor.
 - **Correctness gates.** A run only counts if its output is right:
   - calibration: recovered gains vs the simulated truth (amplitude and phase,
     gauge-fixed to a reference station);

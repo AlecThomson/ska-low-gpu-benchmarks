@@ -2,17 +2,19 @@
 # https://github.com/flint-crew/flint-containers).
 #
 #   docker buildx bake --print                  show what would be built
-#   CLUSTER=cpu docker buildx bake        all images for CPU nodes (CPU)
-#   CLUSTER=gpu docker buildx bake astron     one image for GPU nodes (GPU)
+#   TARGET=cpu docker buildx bake               all images for the CPU nodes
+#   TARGET=gpu docker buildx bake astron        one image for the GPU nodes
 #
-# Each image is built once per cluster, for that cluster's CPU and GPU:
-#   cpu  -march=znver3 (AMD EPYC Milan), no CUDA, Ubuntu 24.04 base
-#   gpu      -march=sapphirerapids, CUDA arch 90 (H100), CUDA 12.6 base
-# and published as ghcr.io/<owner>/<repo>/<image>:<cluster>-<tag>.
+# Each image is built once per target, for one CPU (and GPU) explicitly:
+#   cpu  -march=znver3 (AMD EPYC Milan / Zen 3), no CUDA, Ubuntu 24.04 base
+#   gpu  -march=sapphirerapids, CUDA arch 90 (H100), CUDA 12.6 base
+# and published as ghcr.io/<owner>/<repo>/<image>:<target>-<tag>. The binaries
+# need those instruction sets: for other CPUs, rebuild with MARCH (and
+# CUDA_ARCH) set, e.g. MARCH=x86-64-v3 for any AVX2 machine.
 #
 # Shared stages (containers/base/Dockerfile) hold everything the images have in
 # common, casacore and EveryBeam included, so they are compiled once per
-# cluster. Upstream sources are named build contexts (git URLs), so a changed
+# target. Upstream sources are named build contexts (git URLs), so a changed
 # ref rebuilds exactly the stages that use it, and the registry build cache
 # (CACHE_REF) lets CI skip every stage whose inputs haven't changed.
 #
@@ -64,7 +66,7 @@ variable "HYPERDRIVE_OPT" { default = "ska-beam-perf" }
 variable "HYPERBEAM_REPO" { default = "https://github.com/AlecThomson/mwa_hyperbeam.git" }
 variable "HYPERBEAM" { default = "11368b9cce2b6df92795d5e95695b846492561ff" }
 
-# https://gitlab.com/ska-telescope/sdp/ska-sdp-func (GPU w-stacking gridder; GPU nodes only)
+# https://gitlab.com/ska-telescope/sdp/ska-sdp-func (GPU w-stacking gridder; gpu target only)
 variable "SDP_FUNC" { default = "78f421b6f2d5b441e01fc9d347727737e5f73ec6" }
 
 # Python packages (PyPI). NUMPY is also what casacore's casa_python3 is
@@ -88,15 +90,15 @@ variable "MEASURES_REFRESH" { default = "" }
 # --- Build settings -------------------------------------------------------------
 
 # cpu or gpu
-variable "CLUSTER" { default = "gpu" }
-# Override the cluster's -march / CUDA arch (never "native": that would tune
+variable "TARGET" { default = "gpu" }
+# Override the target's -march / CUDA arch (never "native": that would tune
 # for the build machine)
 variable "MARCH" { default = "" }
 variable "CUDA_ARCH" { default = "" }
 
-# Comma-separated tag suffixes: tags are <cluster>-<suffix>
+# Comma-separated tag suffixes: tags are <target>-<suffix>
 variable "TAGS" { default = "dev" }
-variable "REGISTRY" { default = "ghcr.io/alecthomson/ska-low-substation-gpu-tests" }
+variable "REGISTRY" { default = "ghcr.io/alecthomson/ska-low-gpu-benchmarks" }
 
 # Registry build cache; empty for local builds
 variable "CACHE_REF" { default = "" }
@@ -115,21 +117,21 @@ variable "REVISION" { default = "" }
 
 function "tags" {
   params = [name]
-  result = [for t in split(",", TAGS) : "${REGISTRY}/${name}:${CLUSTER}-${trimspace(t)}"]
+  result = [for t in split(",", TAGS) : "${REGISTRY}/${name}:${TARGET}-${trimspace(t)}"]
 }
 
 function "cache_from" {
   params = [name]
   result = CACHE_REF == "" ? [] : concat(
-    CACHE_SCOPE == "" ? [] : ["type=registry,ref=${CACHE_REF}:${name}-${CLUSTER}-${CACHE_SCOPE}"],
-    CACHE_FROM_SCOPE == "" ? [] : ["type=registry,ref=${CACHE_REF}:${name}-${CLUSTER}-${CACHE_FROM_SCOPE}"],
-    ["type=registry,ref=${CACHE_REF}:${name}-${CLUSTER}"],
+    CACHE_SCOPE == "" ? [] : ["type=registry,ref=${CACHE_REF}:${name}-${TARGET}-${CACHE_SCOPE}"],
+    CACHE_FROM_SCOPE == "" ? [] : ["type=registry,ref=${CACHE_REF}:${name}-${TARGET}-${CACHE_FROM_SCOPE}"],
+    ["type=registry,ref=${CACHE_REF}:${name}-${TARGET}"],
   )
 }
 
 function "cache_to" {
   params = [name]
-  result = CACHE_REF != "" && CACHE_PUSH ? ["type=registry,ref=${CACHE_REF}:${name}-${CLUSTER}${CACHE_SCOPE == "" ? "" : "-${CACHE_SCOPE}"},mode=max,ignore-error=true"] : []
+  result = CACHE_REF != "" && CACHE_PUSH ? ["type=registry,ref=${CACHE_REF}:${name}-${TARGET}${CACHE_SCOPE == "" ? "" : "-${CACHE_SCOPE}"},mode=max,ignore-error=true"] : []
 }
 
 function "git" {
@@ -152,19 +154,19 @@ group "base" {
 
 target "_common" {
   args = {
-    CLUSTER       = CLUSTER
-    GPU           = CLUSTER == "cpu" ? "none" : "cuda"
-    MARCH         = MARCH != "" ? MARCH : (CLUSTER == "cpu" ? "znver3" : "sapphirerapids")
-    CUDA_ARCH     = CLUSTER == "cpu" ? "" : (CUDA_ARCH != "" ? CUDA_ARCH : "90")
-    BUILD_IMAGE   = CLUSTER == "cpu" ? UBUNTU_IMAGE : CUDA_DEVEL_IMAGE
-    RUNTIME_IMAGE = CLUSTER == "cpu" ? UBUNTU_IMAGE : CUDA_RUNTIME_IMAGE
+    TARGET       = TARGET
+    GPU           = TARGET == "cpu" ? "none" : "cuda"
+    MARCH         = MARCH != "" ? MARCH : (TARGET == "cpu" ? "znver3" : "sapphirerapids")
+    CUDA_ARCH     = TARGET == "cpu" ? "" : (CUDA_ARCH != "" ? CUDA_ARCH : "90")
+    BUILD_IMAGE   = TARGET == "cpu" ? UBUNTU_IMAGE : CUDA_DEVEL_IMAGE
+    RUNTIME_IMAGE = TARGET == "cpu" ? UBUNTU_IMAGE : CUDA_RUNTIME_IMAGE
     NUMPY         = NUMPY
     REVISION      = REVISION
   }
   labels = {
-    "org.opencontainers.image.source"   = "https://github.com/AlecThomson/ska-low-substation-gpu-tests"
+    "org.opencontainers.image.source"   = "https://github.com/AlecThomson/ska-low-gpu-benchmarks"
     "org.opencontainers.image.revision" = REVISION
-    "io.github.sksgpu.cluster"          = CLUSTER
+    "io.github.sksgpu.target"          = TARGET
     "io.github.sksgpu.casacore"         = CASACORE
     "io.github.sksgpu.everybeam"        = EVERYBEAM
   }

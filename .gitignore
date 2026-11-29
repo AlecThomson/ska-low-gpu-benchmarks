@@ -2,6 +2,9 @@
 .env
 .env.*
 !.env.example
+# Site profile and local config overlays (see config/site.example.yaml)
+config/site.yaml
+config/*.local.yaml
 
 # Python
 __pycache__/

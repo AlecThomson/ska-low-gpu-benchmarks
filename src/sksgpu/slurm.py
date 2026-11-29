@@ -1,17 +1,17 @@
-"""Slurm jobs for CPU nodes (CPU nodes, cpu) and GPU nodes (GPU nodes, gpu).
+"""Slurm jobs for the CPU nodes and the GPU nodes (one Slurm instance).
 
-They are one Slurm instance, so everything is submitted from login node:
+Everything is submitted from a login node:
 
 * benchmark job arrays, one per device; each task runs
   ``sksgpu run --tier T --device D --shard i/N``. Shards are dataset groups,
-  so a job stages its datasets onto node-local $SKSGPU_LOCAL once;
+  so a job stages its datasets onto node-local storage (``storage.fast``) once;
 * single jobs: the smoke test, the simulation and the visibility probes.
 
 Runs are resumable, so resubmitting only does what's missing.
 
-Job scripts ``cd`` into the code. That is this clone (normally in $HOME) or,
-when the compute nodes can't see it (``sksgpu probe`` finds out), a mirror on
-$SKSGPU_DATA (``cluster.mirror_code``).
+Job scripts ``cd`` into the code. That is this clone or, when the compute
+nodes can't see it (``sksgpu probe`` finds out), a mirror under
+``storage.archive`` (``cluster.mirror_code``).
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def sksgpu_command(code_dir: Path | None = None) -> str:
 
 
 def venv_python_problem(repo: Path | None = None) -> str | None:
-    """Warn if the venv's interpreter lives under $HOME (GPU nodes GPU nodes don't mount it)."""
+    """Warn if the venv's interpreter lives under $HOME (which compute nodes may not mount)."""
     py = (repo or REPO) / ".venv" / "bin" / "python"
     if not py.exists():
         return f"no virtualenv at {py.parent.parent}: run `uv sync` in the repo"
@@ -70,7 +70,7 @@ def venv_python_problem(repo: Path | None = None) -> str | None:
     home = Path(os.path.expanduser("~")).resolve()
     if home in real.parents:
         return (
-            f"the venv's Python is {real}, under $HOME, which the GPU nodes can't see. Rebuild it on a "
+            f"the venv's Python is {real}, under $HOME, which compute nodes may not see. Rebuild it on a "
             "shared disk: export UV_PYTHON_INSTALL_DIR=<work disk>/uv-python "
             "UV_CACHE_DIR=<work disk>/uv-cache (e.g. in ~/.bashrc), then "
             "`rm -rf .venv && uv sync --python-preference only-managed`"
@@ -134,7 +134,7 @@ def render_job(cfg, job: Job, code_dir: Path | None = None, env_setup: str = "")
 
 
 def tier_qos(cfg, tier: str, device: str) -> str | None:
-    """Small jobs (tier S) use the small QOS (e.g. express); others the device's QOS."""
+    """Small jobs (tier S) use the small QOS (``cluster.qos_small``); others the device's QOS."""
     if tier == "S":
         return optional_env(cfg.cluster.get("qos_small"))
     return optional_env((cfg.cluster.get(device) or {}).get("qos"))
@@ -181,7 +181,7 @@ def sbatch(script: Path, dry_run: bool = False, wait: bool = False) -> str | Non
         print(f"[dry-run] sbatch {script}")
         return None
     if not shutil.which("sbatch"):
-        raise RuntimeError("sbatch not found: run this on a Slurm login node (e.g. login node)")
+        raise RuntimeError("sbatch not found: run this on a Slurm login node")
     cmd = ["sbatch", "--parsable"] + (["--wait"] if wait else []) + [str(script)]
     out = subprocess.run(cmd, capture_output=True, text=True)
     if out.returncode != 0 and not wait:
@@ -199,7 +199,7 @@ def write_script(path: Path, text: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Optional name check (one Slurm instance here, so normally off)
+# Optional name check (off unless cluster.<device>.name is set)
 # ---------------------------------------------------------------------------
 def current_cluster() -> str | None:
     """Slurm ClusterName of the node we're on (None if Slurm isn't available)."""
@@ -240,7 +240,7 @@ PROBE = r"""
 check() {{ if eval "$2" >/dev/null 2>&1; then echo "$1=yes"; else echo "$1=no"; fi; }}
 check repo 'test -r {repo}/pyproject.toml'
 check env_file 'test -r {env_file}'
-check scratch 'test -d "${{SKSGPU_DATA:-/nonexistent}}" && test -w "${{SKSGPU_DATA}}"'
+check scratch 'mkdir -p "{archive}" && test -w "{archive}"'
 check sif_dir 'test -d {sif_dir}'
 check beamdata 'test -d {beamdata}'
 check apptainer 'command -v apptainer'
@@ -250,7 +250,7 @@ check nvidia_smi 'command -v nvidia-smi && nvidia-smi -L'
 echo "hostname=$(hostname)"
 echo "cpus=$(nproc)"
 echo "gpu=$(nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader 2>/dev/null | head -1)"
-echo "localdir_free_gb=$(df -Pk "${{SKSGPU_LOCAL:-/tmp}}" 2>/dev/null | awk 'NR==2{{printf "%.0f", $4/1e6}}')"
+echo "localdir_free_gb=$(df -Pk "{fast}" 2>/dev/null | awk 'NR==2{{printf "%.0f", $4/1e6}}')"
 echo "memdir_free_gb=$(df -Pk "${{MEMDIR:-/dev/shm}}" 2>/dev/null | awk 'NR==2{{printf "%.0f", $4/1e6}}')"
 """
 
@@ -269,7 +269,7 @@ def parse_probe(text: str) -> dict:
 
 
 def run_probe(cfg, devices: list[str], out_dir: Path, dry_run: bool = False) -> dict:
-    """Submit a tiny job per device (blocking, express QOS) and record what it could see."""
+    """Submit a tiny job per device (blocking, small QOS) and record what it could see."""
     from .config import dotenv_path
 
     env_file = cfg.env_file or dotenv_path() or REPO / ".env"
@@ -278,6 +278,10 @@ def run_probe(cfg, devices: list[str], out_dir: Path, dry_run: bool = False) -> 
         env_file=shlex.quote(str(env_file)),
         sif_dir=shlex.quote(os.environ.get("SKSGPU_SIF", "/nonexistent")),
         beamdata=shlex.quote(os.environ.get("SKSGPU_BEAMDATA", "/nonexistent")),
+        # Inside double quotes in the script, so a variable the site profile
+        # leaves for the node (e.g. a per-job local dir) expands there.
+        archive=str(cfg.storage.get("archive", "/nonexistent")).replace('"', ""),
+        fast=str(cfg.storage.get("fast", "/tmp")).replace('"', ""),
         uv=shlex.quote(shutil.which("uv") or "/nonexistent"),
     )
     procs, logs = {}, {}

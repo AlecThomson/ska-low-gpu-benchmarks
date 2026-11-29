@@ -31,5 +31,6 @@ through this list against the logs in `$SKSGPU_DATA/sksgpu/results/S/logs/<run_i
 - **CPU predict in DP3 GPU runs.** DP3's GPU run puts only the solver on the
   GPU; predict and beam stay on the CPU. That is the tool as it is, so it's
   reported as such.
-- **Different host CPUs.** CPU nodes CPUs and GPU nodes host CPUs differ. The
-  report lists both, and the "CPU" column always means the CPU nodes run.
+- **Different host CPUs.** The CPU nodes' CPUs and the GPU nodes' host CPUs
+  may differ. The report lists both, and the "CPU" column always means the
+  CPU-node run.

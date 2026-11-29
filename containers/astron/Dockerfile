@@ -2,8 +2,8 @@
 # WSClean, DP3 and IDG (+ AOFlagger, which DP3 requires), all in /opt/astron,
 # on the shared core stages (casacore 3.8.2, EveryBeam ea7d377).
 # GPU=cuda builds IDG's CUDA back end and DP3's CUDA solver; GPU=none a
-# CPU-only image for CPU nodes (no CUDA dependency).
-# Build with: CLUSTER=gpu docker buildx bake astron
+# CPU-only image for the cpu target (no CUDA dependency).
+# Build with: TARGET=gpu docker buildx bake astron
 
 FROM core-build AS deps
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -65,7 +65,7 @@ RUN register-libs
 ENV PATH=/opt/astron/bin:${PATH} \
     OPENBLAS_NUM_THREADS=1 \
     OMP_PROC_BIND=true
-ARG CLUSTER
+ARG TARGET
 ARG GPU
 ARG MARCH
 ARG CUDA_ARCH

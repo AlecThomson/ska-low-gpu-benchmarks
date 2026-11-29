@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from sksgpu.config import Config
+
+# The tests use the tracked configuration only, not a local site profile or
+# overlay (tests that need one set SKSGPU_OVERLAYS=1 themselves).
+os.environ["SKSGPU_OVERLAYS"] = "0"
 
 HAS_ARRAY = importlib.util.find_spec("ska_ost_array_config") is not None
 HAS_CASACORE = importlib.util.find_spec("casacore") is not None

@@ -1,10 +1,13 @@
-# Sky model built from the pre-release GLEAM-X catalogue.
+# Sky model built from a source catalogue (e.g. a pre-release GLEAM-X catalogue).
 #
-# RESTRICTED DATA: the catalogue is never committed, printed or opened outside
-# the cluster. Point `catalogue` at it there, e.g. with the SKSGPU_CATALOGUE
-# environment variable. Logs only ever record counts, flux totals and a checksum.
+# RESTRICTED DATA: a restricted catalogue is never committed, printed or opened
+# outside the cluster. Point `catalogue` at it there, e.g. with the
+# SKSGPU_CATALOGUE environment variable. Logs only ever record counts, flux
+# totals and a checksum.
 #
-# Column names are placeholders until we fill in the real GLEAM-X schema.
+# The column names below are placeholders. Put a real catalogue's schema in
+# config/skymodel.local.yaml (git-ignored; deep-merged over this file), e.g.
+#   columns: {ra_deg: <its RA column>, flux_jy: <its flux column>}
 # Every key under `columns` maps an internal field to a catalogue column.
 # Optional fields can be null.
 

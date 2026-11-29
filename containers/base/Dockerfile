@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Shared stages for every image of one cluster. Build through docker-bake.hcl:
+# Shared stages for every image of one target. Build through docker-bake.hcl:
 #   docker buildx bake base
 #
 #   build-base    compilers, -dev packages, build helpers (never published)
@@ -9,9 +9,9 @@
 #   core          runtime-base + /opt/casacore + /opt/everybeam  (what images start from)
 #   rust-build    core-build + Rust (/opt/rust, /opt/cargo)
 #
-# For GPU nodes the build stages start from CUDA's devel image and the runtime
+# For the gpu target the build stages start from CUDA's devel image and the runtime
 # stages from its much smaller runtime image (CUDA libraries, no toolkit); for
-# CPU nodes both are plain Ubuntu 24.04. Each project installs into its own
+# the cpu target both are plain Ubuntu 24.04. Each project installs into its own
 # /opt/<name> prefix, which the image stages copy from the build stages.
 
 ARG BUILD_IMAGE
@@ -135,7 +135,7 @@ FROM build-base AS core-build
 # casacore: EveryBeam needs >= 3.6 and DP3 master >= 3.8.2; Ubuntu has 3.5.
 # Compiled WITHOUT -march: EveryBeam, DP3 and WSClean compile and run small
 # casacore-linked programs at configure time on the build machine, whose CPU
-# may lack the cluster's instructions, and casacore is table I/O rather than a
+# may lack the target's instructions, and casacore is table I/O rather than a
 # compute hot path. Sisco is off (needs libdeflate; unused here).
 # casa_python3 (needed by python-casacore) is compiled against NumPy 2.
 COPY --from=casacore-src / /src/casacore
@@ -158,7 +158,7 @@ RUN cmake -S /src/casacore -B /tmp/casacore -G Ninja \
  && rm -rf /tmp/casacore \
  && register-libs
 
-# EveryBeam with the cluster's -march: consumers include its checkavx.h, which
+# EveryBeam with the target's -march: consumers include its checkavx.h, which
 # compares their flags with the library's, so they use the same -march.
 # Its Python module goes to /opt/everybeam/python (the python image adds it to
 # its venv). It downloads ska-sdp-func at configure time. Its public headers

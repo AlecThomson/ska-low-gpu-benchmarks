@@ -2,8 +2,8 @@
 # hyperdrive (the fork with native SKA-Low beams via hyperbeam ska-port and an
 # EveryBeam backend) in /opt/hyperdrive, linked against the core stages'
 # EveryBeam ea7d377 and casacore 3.8.2 (feature `everybeam`, not the vendored
-# 0.9.0). CUDA for GPU nodes, CPU-only for CPU nodes.
-# Build with: CLUSTER=gpu docker buildx bake hyperdrive
+# 0.9.0). CUDA for the gpu target, CPU-only for cpu.
+# Build with: TARGET=gpu docker buildx bake hyperdrive
 # (the hyperdrive-opt target builds the same recipe at the Phase 0b branch)
 
 FROM rust-build AS build
@@ -38,7 +38,7 @@ FROM core AS hyperdrive
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY --from=build /opt/hyperdrive /opt/hyperdrive
 ENV PATH=/opt/hyperdrive/bin:${PATH}
-ARG CLUSTER
+ARG TARGET
 ARG GPU
 ARG MARCH
 ARG CUDA_ARCH

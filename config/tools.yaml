@@ -4,6 +4,10 @@
 # GitHub Actions, fetched with containers/pull.sh). Set a container
 # to null to use the binary on PATH instead (e.g. modules on the node). `${VAR}` values are
 # expanded from the environment, so cluster paths stay out of the repo.
+#
+# Site-specific settings (Slurm partitions, QOS, modules, storage roots) go in
+# config/site.yaml, which is git-ignored and deep-merged over this file; see
+# config/site.example.yaml. Simple ones can also come from .env (.env.example).
 
 apptainer:
   binary: apptainer
@@ -14,10 +18,10 @@ apptainer:
 gpu_vendor: nvidia            # nvidia | amd
 
 containers:
-  # Built by GitHub Actions from containers/*/Dockerfile (see containers/README.md)
-  # for each cluster's CPU and GPU: CPU runs use the CPU nodes images (znver3),
-  # GPU runs the GPU nodes images (sapphirerapids, CUDA arch 90). containers/pull.sh
-  # puts the SIFs on $SKSGPU_DATA, which both clusters see.
+  # Built by GitHub Actions from containers/*/Dockerfile (see containers/README.md):
+  # CPU runs use the `cpu` images (-march=znver3), GPU runs the `gpu` images
+  # (-march=sapphirerapids, CUDA arch 90). containers/pull.sh puts the SIFs in
+  # $SKSGPU_SIF, which both node types must see.
   oskar:
     cpu: ${SKSGPU_SIF}/oskar-cpu.sif
     gpu: ${SKSGPU_SIF}/oskar-gpu.sif
@@ -84,12 +88,12 @@ beam_cadence:
   time_interval_s: 120        # DP3 beam_interval; hyperdrive evaluates once per timeblock
   knot_spacing_hz: 1.28e+6     # hyperdrive --everybeam-knot-spacing; DP3 evaluates per channel (see docs)
 
-# the CPU nodes (CPU nodes, partition cpu) and GPU nodes (GPU nodes, partition
-# gpu) are one Slurm instance: everything is launched from login node.
+# CPU nodes and GPU nodes in one Slurm instance: everything is launched from a
+# login node. Partitions, QOS and modules usually belong in config/site.yaml.
 #
-#   sksgpu submit --step smoke        one express GPU job running `sksgpu smoke`
+#   sksgpu submit --step smoke        one small GPU job running `sksgpu smoke`
 #   sksgpu submit --step sim          one GPU job simulating the tier's datasets
-#   sksgpu submit --tier M            the CPU (cpu) and GPU (gpu) benchmark job arrays
+#   sksgpu submit --tier M            the CPU and GPU benchmark job arrays
 #   sksgpu submit --step all          sim, then both arrays (they wait for the sim job)
 #
 # Each array task runs `sksgpu run --shard i/N --device cpu|gpu`. Runs are
@@ -97,35 +101,35 @@ beam_cadence:
 # aren't needed; each run records the node's load average.
 cluster:
   account: ${SKSGPU_SLURM_ACCOUNT}           # required (-A); `sacctmgr show assoc user=$USER`
-  qos_small: ${SKSGPU_SLURM_QOS_SMALL:-express}  # smoke test, sim/arrays of tier S, probes, container builds
+  qos_small: ${SKSGPU_SLURM_QOS_SMALL:-}  # QOS for the smoke test, sim/arrays of tier S, probes (empty: default)
   shards: 8                   # job-array size per device
-  modules: ${SKSGPU_MODULES:-apptainer}   # `module load`ed in every job (space-separated)
+  modules: ${SKSGPU_MODULES:-}   # `module load`ed in every job (space-separated), e.g. apptainer
   timeout_s: 21600            # per-run timeout inside a job
-  # Where job scripts `cd` to. `auto` mirrors the code to $SKSGPU_DATA/sksgpu/code
+  # Where job scripts `cd` to. `auto` mirrors the code to <storage.archive>/code
   # when `sksgpu probe` found the compute nodes can't see this clone (e.g. it's
   # in a $HOME they don't mount); `always` / `never` force it.
   mirror_code: auto
   # Cost basis for the cost-normalised speedup (TRESBillingWeights, per hour).
   billing_weights: {cpu: 1.0, gpu: 6.0}
   # Equal cores: CPU and GPU runs get the same cores; the GPU run adds one GPU.
-  cpu:                        # CPU nodes nodes
-    name: null                # optional Slurm ClusterName check (this is one cluster: "slurm")
-    partition: ${SKSGPU_SLURM_PARTITION_CPU:-}      # empty -> the default (cpu)
+  cpu:                        # CPU nodes
+    name: null                # optional Slurm ClusterName check
+    partition: ${SKSGPU_SLURM_PARTITION_CPU:-}      # empty -> the default partition
     qos: ${SKSGPU_SLURM_QOS_CPU:-}
     cpus_per_task: 32         # threads for the run (recorded with every result)
     mem: 64G
     time: "06:00:00"
     exclusive: false
     extra_sbatch: []
-  gpu:                        # GPU nodes nodes
+  gpu:                        # GPU nodes
     name: null
-    partition: ${SKSGPU_SLURM_PARTITION_GPU:-gpu}   # cpu has no GPUs; gpu for <=2 h
+    partition: ${SKSGPU_SLURM_PARTITION_GPU:-gpu}
     qos: ${SKSGPU_SLURM_QOS_GPU:-}
     gres: "gpu:1"
     cpus_per_task: 32         # host cores, also the GPU tool's threads
     mem: 64G
     time: "06:00:00"
-    exclusive: false          # exclusive would take (and bill) all 4 GPUs of the node
+    exclusive: false          # exclusive would take (and bill) every GPU of the node
     extra_sbatch: []
   # Single jobs (smoke test, simulation, probes).
   jobs:
@@ -133,17 +137,16 @@ cluster:
     sim: {cpus_per_task: 16, mem: 64G, time: "04:00:00"}
     probe: {cpus_per_task: 1, mem: 2G, time: "00:05:00"}
 
-# Filesystems:
-#   $HOME        this repo (code, .venv, .env): not flushed
-#   $SKSGPU_DATA shared by all nodes: datasets, sky/telescope models, beam data,
-#                container images and raw results
-#   $SKSGPU_LOCAL    node-local, cleaned up at the end of each job: per-job staging
-#   $MEMDIR      node-local RAM disk (costs job memory): optional staging for small data
-# Scratch isn't backed up, so `sksgpu collect` copies the result records into
-# the repo's results/ for git. Datasets can always be re-simulated.
+# Filesystems (set the roots in .env or config/site.yaml):
+#   the repo       code, .venv, .env, on a disk every node can see
+#   $SKSGPU_DATA   shared by all nodes: datasets, sky/telescope models, beam data,
+#                  container images and raw results (scratch is fine)
+#   $SKSGPU_LOCAL  node-local and per-job (e.g. NVMe): dataset staging
+# If the shared disk isn't backed up, `sksgpu collect` copies the result records
+# into the repo's results/ for git. Datasets can always be re-simulated.
 storage:
   archive: ${SKSGPU_DATA}/sksgpu
-  fast: ${SKSGPU_LOCAL}           # or ${MEMDIR} for small datasets
+  fast: ${SKSGPU_LOCAL:-/tmp}  # a site profile may use the scheduler's per-job local dir
   results: ${SKSGPU_DATA}/sksgpu/results
   fast_quota_gb: 300
   fast_min_free_gb: 20

@@ -4,9 +4,9 @@
 #     in /opt/mwa_hyperbeam
 #   everybeam (the core stages' EveryBeam ea7d377 Python module)
 #   python-casacore built against the core stages' casacore (one casacore per process)
-#   ducc0 built from source for the cluster's CPU
-#   GPU nodes only: cupy and ska-sdp-func with its CUDA kernels (GPU w-stacking gridder)
-# Build with: CLUSTER=gpu docker buildx bake python
+#   ducc0 built from source for the target's CPU
+#   gpu target only: cupy and ska-sdp-func with its CUDA kernels (GPU w-stacking gridder)
+# Build with: TARGET=gpu docker buildx bake python
 
 FROM rust-build AS build
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -36,14 +36,14 @@ RUN /opt/venv/bin/pip install --no-binary python-casacore \
         "python-casacore==${PYTHON_CASACORE}" \
  && /opt/venv/bin/python -c "import casacore.tables, casacore.measures; print('python-casacore ok')"
 
-# ducc0 from source with the cluster's instruction set. Its default
+# ducc0 from source with the target's instruction set. Its default
 # ("native-strip") would tune for the build machine, so build it portable and
 # pass -march explicitly.
 ARG DUCC0
 RUN DUCC0_OPTIMIZATION=portable-strip CFLAGS="-march=${MARCH}" CXXFLAGS="-march=${MARCH}" \
     /opt/venv/bin/pip install --no-binary ducc0 "ducc0==${DUCC0}"
 
-# GPU nodes: cupy and ska-sdp-func with CUDA kernels (it takes the arch as "9.0").
+# gpu target: cupy and ska-sdp-func with CUDA kernels (it takes the arch as "9.0").
 ARG CUPY
 COPY --from=sdp-func-src / /src/ska-sdp-func
 RUN if [[ "${GPU}" == cuda ]]; then \
@@ -76,7 +76,7 @@ COPY --from=hyperbeam-src / /opt/mwa_hyperbeam
 RUN register-libs \
  && test -f /opt/mwa_hyperbeam/benches/ska_benchmark.py
 ENV PATH=/opt/venv/bin:${PATH}
-ARG CLUSTER
+ARG TARGET
 ARG GPU
 ARG MARCH
 ARG CUDA_ARCH

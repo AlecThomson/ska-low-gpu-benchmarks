@@ -1,4 +1,14 @@
-"""Load the YAML configuration in ``config/``, expanding ``${VAR}`` from the environment."""
+"""Load the YAML configuration in ``config/``, expanding ``${VAR}`` from the environment.
+
+Site-specific settings stay out of the tracked files. Two kinds of overlay are
+deep-merged over them when present (both are git-ignored):
+
+* ``config/site.yaml`` (or ``$SKSGPU_SITE``): the site profile, merged into
+  ``tools.yaml`` -- Slurm partitions/QOS/modules, storage roots, apptainer binds.
+  See ``config/site.example.yaml``.
+* ``config/<name>.local.yaml``: a local overlay for any one file, e.g.
+  ``skymodel.local.yaml`` for a restricted catalogue's column names.
+"""
 
 from __future__ import annotations
 
@@ -143,6 +153,25 @@ def default_config_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "config"
 
 
+def overlays_enabled() -> bool:
+    """``SKSGPU_OVERLAYS=0`` ignores the site profile and local overlays (the tests use this)."""
+    return os.environ.get("SKSGPU_OVERLAYS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def site_path(config_dir: Path) -> Path | None:
+    """The site profile: ``$SKSGPU_SITE`` if set (it must exist), else ``config/site.yaml`` if present."""
+    if not overlays_enabled():
+        return None
+    env = os.environ.get("SKSGPU_SITE")
+    if env:
+        path = Path(env).expanduser()
+        if not path.exists():
+            raise ConfigError(f"site profile {path} (SKSGPU_SITE) not found")
+        return path
+    path = config_dir / "site.yaml"
+    return path if path.exists() else None
+
+
 @dataclass
 class Config:
     array: dict
@@ -154,17 +183,27 @@ class Config:
     root: Path = field(default_factory=default_config_dir)
 
     env_file: Path | None = None
+    overlays: list[Path] = field(default_factory=list)
 
     @classmethod
     def load(cls, config_dir: Path | None = None, env_file: Path | None = None) -> Config:
         loaded = load_dotenv(env_file)
         config_dir = Path(config_dir) if config_dir else default_config_dir()
         data = {}
+        overlays: list[Path] = []
         for name in CONFIG_FILES:
             path = config_dir / f"{name}.yaml"
             if not path.exists():
                 raise ConfigError(f"missing config file {path}")
             data[name] = load_yaml(path)
+            local = config_dir / f"{name}.local.yaml"
+            if overlays_enabled() and local.exists():
+                data[name] = deep_merge(data[name], load_yaml(local))
+                overlays.append(local)
+        site = site_path(config_dir)
+        if site is not None:
+            data["tools"] = deep_merge(data["tools"], load_yaml(site))
+            overlays.insert(0, site)
         cfg = cls(
             array=data["array"],
             observation=data["observation"],
@@ -174,6 +213,7 @@ class Config:
             projection=data["pipeline_projection"],
             root=config_dir,
             env_file=loaded,
+            overlays=overlays,
         )
         cfg.validate()
         return cfg

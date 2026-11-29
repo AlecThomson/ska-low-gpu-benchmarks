@@ -1,0 +1,34 @@
+# Site profile: copy to config/site.yaml (git-ignored) and adapt. It is
+# deep-merged over config/tools.yaml, so give only what differs. `${VAR}` and
+# `${VAR:-default}` are expanded from the environment (and .env).
+#
+# Two node types in one Slurm instance are assumed: CPU nodes (the `cpu`
+# images, CPU runs) and GPU nodes (the `gpu` images, GPU runs), both seeing a
+# shared disk. Use $SKSGPU_SITE to point at a profile elsewhere.
+
+cluster:
+  qos_small: debug             # QOS for small jobs (smoke test, tier S, probes); empty: default
+  modules: apptainer           # `module load`ed in every job (space-separated)
+  cpu:
+    partition: cpu             # empty: the default partition
+    cpus_per_task: 32
+    mem: 64G
+  gpu:
+    partition: gpu
+    gres: "gpu:1"
+    cpus_per_task: 32          # equal cores: the GPU run gets the CPU run's cores plus one GPU
+    mem: 64G
+  # Relative cost of a CPU-hour and a GPU-hour (e.g. Slurm TRESBillingWeights),
+  # for the cost-normalised speedup.
+  billing_weights: {cpu: 1.0, gpu: 6.0}
+
+# Storage roots. A scheduler-provided per-job local directory works here even
+# though it only exists inside jobs, because jobs load this file themselves.
+storage:
+  archive: ${SKSGPU_DATA}/sksgpu          # shared by all nodes
+  results: ${SKSGPU_DATA}/sksgpu/results
+  fast: ${TMPDIR:-/tmp}                   # node-local, per job (e.g. NVMe)
+  fast_quota_gb: 300
+
+apptainer:
+  binds: ["${SKSGPU_DATA}", "${TMPDIR}", "${SKSGPU_BEAMDATA}"]

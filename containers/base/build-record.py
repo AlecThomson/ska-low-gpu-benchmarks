@@ -3,7 +3,7 @@
 
     build-record <image> [SOURCE_ARG ...]
 
-Reads the cluster settings (CLUSTER, GPU, MARCH, CUDA_ARCH, REVISION) and the
+Reads the target settings (TARGET, GPU, MARCH, CUDA_ARCH, REVISION) and the
 named source refs from the environment (the stage's Dockerfile ARGs), and adds
 the core stages' refs (casacore, EveryBeam) from /opt/sksgpu-core.json.
 """
@@ -23,7 +23,7 @@ def main() -> None:
     refs.update({name.lower(): env.get(name, "") for name in sources})
     record = {
         "image": image,
-        "cluster": env.get("CLUSTER", ""),
+        "target": env.get("TARGET", ""),
         "gpu": env.get("GPU", ""),
         "march": march,
         "cuda_arch": env.get("CUDA_ARCH", ""),

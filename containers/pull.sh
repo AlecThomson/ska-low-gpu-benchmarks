@@ -3,13 +3,13 @@
 # from ghcr.io and convert them to SIFs in $SKSGPU_SIF. Run on a node with
 # internet access (a login or interactive node), not a compute node.
 #
-#   containers/pull.sh                    # all images for both clusters (latest build)
-#   containers/pull.sh gpu astron       # one cluster, chosen images
+#   containers/pull.sh                    # all images for both targets (latest build)
+#   containers/pull.sh gpu astron         # one target, chosen images
 #   TAG=<short sha> containers/pull.sh    # a specific build (default: latest)
 #
-# The repository (and so its packages) is private, so log in once with a GitHub
-# personal access token (classic) that has the `read:packages` scope:
-#   module load apptainer
+# Images are <image>-<target>.sif (cpu: CPU nodes, gpu: GPU nodes), matching
+# config/tools.yaml. The packages are public; for a private fork's registry
+# (SKSGPU_REGISTRY), log in once with a GitHub token that has `read:packages`:
 #   apptainer registry login --username <github user> docker://ghcr.io
 set -euo pipefail
 trap 'echo "pull.sh: line $LINENO: \"$BASH_COMMAND\" failed (exit $?)" >&2' ERR
@@ -20,7 +20,7 @@ if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
 if ! command -v apptainer >/dev/null && type module >/dev/null 2>&1; then
   module load "${SKSGPU_MODULES:-apptainer}"
 fi
-REGISTRY=${SKSGPU_REGISTRY:-docker://ghcr.io/alecthomson/ska-low-substation-gpu-tests}
+REGISTRY=${SKSGPU_REGISTRY:-docker://ghcr.io/alecthomson/ska-low-gpu-benchmarks}
 SIF_DIR=${SKSGPU_SIF:-${SKSGPU_DATA:-$HOME}/sksgpu/sif}
 TAG=${TAG:-latest}
 TARGETS=${1:-"cpu gpu"}

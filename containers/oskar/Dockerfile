@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# OSKAR (simulation + DFT predict) in /opt/oskar, with CUDA for GPU nodes or
-# CPU-only for CPU nodes, writing Measurement Sets through the core stages'
+# OSKAR (simulation + DFT predict) in /opt/oskar, with CUDA for the gpu target
+# or CPU-only for cpu, writing Measurement Sets through the core stages'
 # casacore 3.8.2.
-# Build with: CLUSTER=gpu docker buildx bake oskar
+# Build with: TARGET=gpu docker buildx bake oskar
 
 FROM core-build AS build
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -32,7 +32,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY --from=build /opt/oskar /opt/oskar
 RUN register-libs
 ENV PATH=/opt/oskar/bin:${PATH}
-ARG CLUSTER
+ARG TARGET
 ARG GPU
 ARG MARCH
 ARG CUDA_ARCH

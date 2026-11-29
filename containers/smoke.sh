@@ -2,7 +2,7 @@
 # Quick checks that an image works the way the benchmarks run it.
 #
 #   containers/smoke.sh <image name> <image ref>
-#   e.g. containers/smoke.sh astron ghcr.io/alecthomson/ska-low-substation-gpu-tests/astron:gpu-dev
+#   e.g. containers/smoke.sh astron ghcr.io/alecthomson/ska-low-gpu-benchmarks/astron:gpu-dev
 #
 # Containers run as Apptainer runs them: read-only image, a non-root user and
 # a HOME that doesn't exist. Checks:
@@ -11,7 +11,7 @@
 #      GPU driver's, which Apptainer's --nv brings from the host, and cupy's
 #      optional backends (cuTENSOR, NCCL, cuDNN), which load only when used;
 #   3. the tools start (versions, imports). A tool that needs the GPU driver to
-#      load, or instructions this machine's CPU lacks (a GPU nodes image on a
+#      load, or instructions this machine's CPU lacks (a gpu image on a
 #      runner without AVX-512), is reported and skipped, not failed: check 2
 #      already covers its libraries.
 set -euo pipefail
@@ -72,7 +72,7 @@ check() {
     rc=0
     out=$(run "$@" 2>&1) || rc=$?
     if [[ ${rc} == 132 ]]; then
-        echo "skipped: ${description}: illegal instruction (this CPU can't run the cluster's -march)"
+        echo "skipped: ${description}: illegal instruction (this CPU can't run the target's -march)"
         skipped=$((skipped + 1))
     elif grep -q "error while loading shared libraries" <<<"${out}" && ! grep -q -E "${driver_libs}" <<<"${out}"; then
         echo "FAIL: ${description}: ${out}"

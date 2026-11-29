@@ -1,9 +1,9 @@
 """Command-line interface: ``sksgpu <command>``.
 
-Typical flow on CPU nodes/GPU nodes::
+Typical flow on a Slurm cluster with CPU and GPU nodes::
 
     sksgpu preflight --tier S              # configs, env vars, containers, beam data, account
-    sksgpu smoke --synthetic-sky           # tiny end-to-end run inside an salloc on a GPU nodes GPU node
+    sksgpu smoke --synthetic-sky           # tiny end-to-end run inside an salloc on a GPU node
     sksgpu arrays --tier M                 # telescope models
     sksgpu sky --tier M                    # sky models from the catalogue (restricted data)
     sksgpu sim --tier M                    # simulate + corrupt + check datasets (GPU job)
@@ -88,9 +88,7 @@ def cmd_preflight(cfg: Config, args) -> int:
                 f"storage.{key} = {v}: unset {unexpanded_vars(v)}"
             )
     if args.submit and not optional_env(cfg.cluster.get("account")):
-        problems.append(
-            "cluster.account is not set: CPU nodes/GPU nodes need -A <account> (export SKSGPU_SLURM_ACCOUNT)"
-        )
+        problems.append("cluster.account is not set: jobs need -A <account> (export SKSGPU_SLURM_ACCOUNT)")
     containers = cfg.tools.get("containers") or {}
     used = {s.container for s in plan.specs if s.container} if plan else set(containers)
     used.add("oskar")
@@ -131,7 +129,7 @@ def cmd_preflight(cfg: Config, args) -> int:
             except Exception as exc:  # noqa: BLE001
                 problems.append(f"could not read catalogue header: {exc}")
     if args.device in (None, "all", "gpu") and not shutil.which("nvidia-smi"):
-        notes.append("nvidia-smi not found here: GPU runs need a GPU nodes GPU node")
+        notes.append("nvidia-smi not found here: GPU runs need a GPU node")
     notes.insert(0, f"env file: {cfg.env_file or 'none (using the shell environment)'}")
     for dev in ("cpu", "gpu"):
         part = optional_env((cfg.cluster.get(dev) or {}).get("partition"))
@@ -146,7 +144,7 @@ def cmd_preflight(cfg: Config, args) -> int:
         if not probe_path(cfg).exists():
             notes.append("run `sksgpu probe` once to check what the CPU/GPU nodes can see")
         elif needs_mirror(cfg):
-            notes.append("compute nodes can't see this clone: `submit` will mirror the code to $SKSGPU_DATA")
+            notes.append("compute nodes can't see this clone: `submit` will mirror it to storage.archive")
     except (KeyError, TypeError):
         pass
     for n in notes:
@@ -417,9 +415,7 @@ def cmd_submit(cfg: Config, args) -> int:
     from . import slurm
 
     if not optional_env(cfg.cluster.get("account")):
-        print(
-            "cluster.account is not set: CPU nodes/GPU nodes need -A <account> (set SKSGPU_SLURM_ACCOUNT in .env)"
-        )
+        print("cluster.account is not set: jobs need -A <account> (set SKSGPU_SLURM_ACCOUNT in .env)")
         return 1
     here = slurm.current_cluster()
     devices = [args.device] if args.device else ["cpu", "gpu"]
@@ -506,12 +502,12 @@ def cmd_probe(cfg: Config, args) -> int:
             mark = "ok" if val == "yes" else ("--" if not needed else "MISSING")
             print(f"  {key:11s} {mark}")
         print(
-            f"  $SKSGPU_LOCAL free: {res.get('localdir_free_gb', '?')} GB   "
+            f"  local (storage.fast) free: {res.get('localdir_free_gb', '?')} GB   "
             f"$MEMDIR free: {res.get('memdir_free_gb', '?')} GB"
         )
         if res.get("repo") == "no":
             print(
-                "  -> this node can't see the repo: `submit` will mirror the code to $SKSGPU_DATA "
+                "  -> this node can't see the repo: `submit` will mirror the code to storage.archive "
                 "(mirror_code: auto)"
             )
         hints = {
