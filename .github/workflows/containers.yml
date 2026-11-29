@@ -137,6 +137,9 @@ jobs:
 
   images:
     needs: [plan, base]
+    # One cluster's failed base doesn't hold up the other cluster's images
+    # (an image whose base failed fails again at the same stage).
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
