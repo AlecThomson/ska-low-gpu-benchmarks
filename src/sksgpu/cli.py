@@ -107,7 +107,7 @@ def cmd_preflight(cfg: Config, args) -> int:
             elif unexpanded_vars(sif):
                 problems.append(f"container {c} ({d}): {sif} has unset variables")
             elif not Path(sif).exists():
-                problems.append(f"container {c} ({d}): {sif} not found (containers/build.sh)")
+                problems.append(f"container {c} ({d}): {sif} not found (containers/pull.sh)")
     bd = cfg.tools.get("beam_data") or {}
     beams = {s.params.get("beam") for s in plan.specs} if plan else set()
     for key, needed_for in (("eep_grid_file", "eep-grid"), ("feko_dir", "eep-sph")):

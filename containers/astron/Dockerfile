@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1
+# WSClean, DP3 and IDG (+ AOFlagger, which DP3 requires), all in /opt/astron,
+# on the shared core stages (casacore 3.8.2, EveryBeam ea7d377).
+# GPU=cuda builds IDG's CUDA back end and DP3's CUDA solver; GPU=none a
+# CPU-only image for CPU nodes (no CUDA dependency).
+# Build with: CLUSTER=gpu docker buildx bake astron
+
+FROM core-build AS deps
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ARG MARCH
+ARG GPU
+ARG CUDA_ARCH
+RUN test -n "${MARCH}" && test -n "${GPU}"
+
+# AOFlagger and IDG don't depend on each other, so they build at the same time;
+# each stage is rebuilt only when its own source (or the core) changes.
+FROM deps AS aoflagger
+COPY --from=aoflagger-src / /src/aoflagger
+RUN cmake-install /src/aoflagger /opt/astron -DENABLE_GUI=OFF
+
+FROM deps AS idg
+COPY --from=idg-src / /src/idg
+RUN cuda=OFF; [[ "${GPU}" == cuda ]] && cuda=ON; \
+    cmake-install /src/idg /opt/astron -DBUILD_LIB_CPU=ON -DBUILD_LIB_CUDA=${cuda}
+
+# DP3 uses AOFlagger, EveryBeam and (for IDG prediction) IDG.
+FROM deps AS dp3
+COPY --from=aoflagger /opt/astron /opt/astron
+COPY --from=idg /opt/astron /opt/astron
+COPY --from=dp3-src / /src/dp3
+RUN cuda=OFF; [[ "${GPU}" == cuda ]] && cuda=ON; \
+    cmake-install /src/dp3 /opt/astron -DBUILD_WITH_CUDA=${cuda}
+
+# WSClean uses IDG and EveryBeam (not DP3), so it builds beside DP3.
+FROM deps AS wsclean
+COPY --from=idg /opt/astron /opt/astron
+COPY --from=wsclean-src / /src/wsclean
+RUN cmake-install /src/wsclean /opt/astron
+
+FROM core AS astron
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY --from=dp3 /opt/astron /opt/astron
+COPY --from=wsclean /opt/astron /opt/astron
+RUN register-libs
+# WSClean refuses to run unless OpenBLAS is limited to one thread.
+ENV PATH=/opt/astron/bin:${PATH} \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_PROC_BIND=true
+ARG CLUSTER
+ARG GPU
+ARG MARCH
+ARG CUDA_ARCH
+ARG AOFLAGGER
+ARG IDG
+ARG DP3
+ARG WSCLEAN
+ARG REVISION
+# The build record every benchmark row includes (sksgpu.runner).
+RUN build-record astron AOFLAGGER IDG DP3 WSCLEAN

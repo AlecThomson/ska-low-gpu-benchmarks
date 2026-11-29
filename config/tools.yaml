@@ -1,6 +1,7 @@
 # Tools, versions and runtime environment.
 #
-# Each tool runs inside an Apptainer image (containers/*.def). Set a container
+# Each tool runs inside an Apptainer image (built from containers/*/Dockerfile by
+# GitHub Actions, fetched with containers/pull.sh). Set a container
 # to null to use the binary on PATH instead (e.g. modules on the node). `${VAR}` values are
 # expanded from the environment, so cluster paths stay out of the repo.
 
@@ -13,10 +14,10 @@ apptainer:
 gpu_vendor: nvidia            # nvidia | amd
 
 containers:
-  # Built by containers/build.sh (see containers/README.md). CPU runs use images
-  # built natively on a CPU nodes node and GPU runs images built natively on a
-  # GPU nodes node, so each gets the best -march (AVX2/AVX-512) for its CPUs.
-  # SIFs live on $SKSGPU_DATA next to the repo, so both clusters see them.
+  # Built by GitHub Actions from containers/*/Dockerfile (see containers/README.md)
+  # for each cluster's CPU and GPU: CPU runs use the CPU nodes images (znver3),
+  # GPU runs the GPU nodes images (sapphirerapids, CUDA arch 90). containers/pull.sh
+  # puts the SIFs on $SKSGPU_DATA, which both clusters see.
   oskar:
     cpu: ${SKSGPU_SIF}/oskar-cpu.sif
     gpu: ${SKSGPU_SIF}/oskar-gpu.sif
@@ -33,29 +34,32 @@ containers:
     cpu: ${SKSGPU_SIF}/python-cpu.sif
     gpu: ${SKSGPU_SIF}/python-gpu.sif
 
-# Pinned versions. These also get passed as build args in containers/*.def and
-# recorded with every result.
+# Pinned versions: a copy of docker-bake.hcl (which is what the images are
+# built from). Every result also records its image's /opt/sksgpu-build.json.
 versions:
-  oskar: "2.13.1"      # OxfordSKA/OSKAR master; PHASED_ARRAY + FEKO h5 element patterns
+  oskar: "b91a5698c4541c4d420f8b7fb9c27b456ae5d8e6"   # master (2.13.1-dev; no 2.13.1 tag); PHASED_ARRAY + FEKO h5 element patterns
   # EveryBeam >= ea7d377 (2026-11-12, gridded-EEP phi/theta fix; follows
   # GEC-694 conjugation/negation), built from source in every image. It is 2
   # commits after the EveryBeam DP3 master is tested with (3db2ce9); those
   # commits change only EEP-grid internals and add a defaulted Options field.
   everybeam: "ea7d3776e6abba4784062c946f8e324cdfd926a3"
   dp3: "b44a22751c0b58d180debea120c9b0018947143e"     # master, 2026-11-27 (v6.6 is tested against an EveryBeam without gridded EEP)
-  casacore: "v3.8.2"
+  casacore: "v3.8.2"   # DP3 master needs >= 3.8.2
+  aoflagger: "654fa7476fe1fa502e84473bb4d9f3b2c67e7c78"   # master: only DP3 needs it; no release has the casacore-3.8 fix (2c22cfe)
   idg: "1.3.0"
   wsclean: "v3.8"
   hyperdrive:
     repo: https://github.com/AlecThomson/mwa_hyperdrive
     ref: 0051b175e42b1fee8f31b3cbd997b55c52a78f85
-    features: [cuda, everybeam]   # links the image's EveryBeam (not the vendored 0.9.0)
+    features: [cuda, everybeam, hdf5-static, cfitsio-static]   # links the image's EveryBeam (not the vendored 0.9.0)
   hyperbeam:
     repo: https://github.com/AlecThomson/mwa_hyperbeam
     ref: 11368b9cce2b6df92795d5e95695b846492561ff   # the ska-port commit hyperdrive's Cargo.lock pins
   hyperbeam_variant: release  # release | optimised (Phase 0b: ska-port-perf / ska-beam-perf branches)
-  ska_sdp_func: "main"      # pin a tag before production runs
+  ska_sdp_func: "78f421b6f2d5b441e01fc9d347727737e5f73ec6"   # main, 2026-11-29
   ducc0: "0.42.0"
+  python_casacore: "3.8.1"
+  numpy: "2.5.5"
 
 # Shared SKA-Low beam data. Both sides read the same files.
 beam_data:

@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Quick checks that an image works the way the benchmarks run it.
+#
+#   containers/smoke.sh <image name> <image ref>
+#   e.g. containers/smoke.sh astron ghcr.io/alecthomson/ska-low-substation-gpu-tests/astron:gpu-dev
+#
+# Containers run as Apptainer runs them: read-only image, a non-root user and
+# a HOME that doesn't exist. Checks:
+#   1. the build record (/opt/sksgpu-build.json) is there;
+#   2. every ELF file under /opt resolves all its shared libraries, except the
+#      GPU driver's, which Apptainer's --nv brings from the host;
+#   3. the tools start (versions, imports). A tool that needs the GPU driver to
+#      load, or instructions this machine's CPU lacks (a GPU nodes image on a
+#      runner without AVX-512), is reported and skipped, not failed: check 2
+#      already covers its libraries.
+set -euo pipefail
+
+name=${1:?usage: smoke.sh <name> <image>}
+image=${2:?usage: smoke.sh <name> <image>}
+driver_libs='lib(cuda|nvidia-ml|nvidia-[a-z0-9-]+)\.so'
+
+run() {
+    docker run --rm --read-only --tmpfs /tmp -w /tmp \
+        --user 54321:54321 -e HOME=/nonexistent \
+        "${image}" "$@"
+}
+
+echo "== ${name}: build record"
+run cat /opt/sksgpu-build.json
+
+echo "== ${name}: shared libraries"
+unresolved=$(run python3 -c '
+import os, subprocess
+for root, dirs, files in os.walk("/opt"):
+    if root == "/opt/measures":
+        dirs[:] = []
+        continue
+    for name in files:
+        path = os.path.join(root, name)
+        if os.path.islink(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                if f.read(4) != b"\x7fELF":
+                    continue
+        except OSError:
+            continue
+        ldd = subprocess.run(["ldd", path], capture_output=True, text=True).stdout
+        for line in ldd.splitlines():
+            if "not found" in line:
+                print(path + ": " + line.strip())
+' | grep -v -E "${driver_libs}" || true)
+if [[ -n "${unresolved}" ]]; then
+    echo "FAIL: unresolved shared libraries:"
+    echo "${unresolved}"
+    exit 1
+fi
+echo "ok: every ELF file under /opt resolves its libraries (GPU driver libraries excepted)"
+
+skipped=0
+# check <description> <pattern> <command...>
+# Passes if the output contains <pattern> (whatever the exit code: some tools
+# exit non-zero after printing their version), or, with an empty pattern, if
+# the command exits 0.
+check() {
+    local description=$1 pattern=$2 out rc
+    shift 2
+    rc=0
+    out=$(run "$@" 2>&1) || rc=$?
+    if [[ ${rc} == 132 ]]; then
+        echo "skipped: ${description}: illegal instruction (this CPU can't run the cluster's -march)"
+        skipped=$((skipped + 1))
+    elif grep -q "error while loading shared libraries" <<<"${out}" && ! grep -q -E "${driver_libs}" <<<"${out}"; then
+        echo "FAIL: ${description}: ${out}"
+        exit 1
+    elif grep -q "error while loading shared libraries" <<<"${out}"; then
+        echo "skipped: ${description}: needs the GPU driver ($(grep -o -m1 -E "${driver_libs}[.0-9]*" <<<"${out}"))"
+        skipped=$((skipped + 1))
+    elif { [[ -n "${pattern}" ]] && grep -q -E -- "${pattern}" <<<"${out}"; } \
+         || { [[ -z "${pattern}" ]] && [[ ${rc} == 0 ]]; }; then
+        echo "ok: ${description}: $(grep -m1 -E -- "${pattern:-.}" <<<"${out}")"
+    elif grep -q -E "${driver_libs}" <<<"${out}"; then
+        echo "skipped: ${description}: needs the GPU driver ($(grep -o -m1 -E "${driver_libs}[.0-9]*" <<<"${out}"))"
+        skipped=$((skipped + 1))
+    else
+        echo "FAIL: ${description} (exit ${rc}):"
+        head -n 30 <<<"${out}"
+        exit 1
+    fi
+}
+
+echo "== ${name}: tools"
+case "${name}" in
+    astron)
+        check "DP3" "DP3" DP3 --version
+        check "wsclean" "WSClean version" wsclean --version
+        check "wsclean has IDG" "IDG is available" wsclean --version
+        check "wsclean has EveryBeam" "EveryBeam is available" wsclean --version
+        check "aoflagger" "AOFlagger" aoflagger --version
+        ;;
+    oskar)
+        check "OSKAR" "OSKAR" oskar_sim_interferometer --version
+        ;;
+    hyperdrive | hyperdrive-opt)
+        check "hyperdrive" "hyperdrive" hyperdrive --version
+        ;;
+    python)
+        check "Python modules" "" python -c "import numpy, h5py, yaml, casadata, ducc0, everybeam, mwa_hyperbeam
+import casacore.tables, casacore.measures
+print('numpy', numpy.__version__, 'ducc0', ducc0.__version__)"
+        if run test -d /opt/venv/lib/python3.12/site-packages/cupy; then
+            check "GPU modules" "" python -c "import cupy, ska_sdp_func.grid_data; print('cupy', cupy.__version__)"
+        fi
+        check "ska_benchmark.py" "feko-dir" python /opt/mwa_hyperbeam/benches/ska_benchmark.py --help
+        ;;
+    *)
+        echo "unknown image ${name}"
+        exit 1
+        ;;
+esac
+echo "== ${name}: passed (${skipped} skipped)"

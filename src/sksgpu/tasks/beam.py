@@ -5,7 +5,7 @@ models (analytic, EEP grid, FEKO spherical wave) against EveryBeam with
 identical inputs and cross-checks the outputs. The JSON it writes is attached
 to the run record and expanded into per-(tool, device, model) rows by the
 analysis. The script lives in the python container at
-``/opt/mwa_hyperbeam/benches/ska_benchmark.py`` (see containers/python-gpu.def).
+``/opt/mwa_hyperbeam/benches/ska_benchmark.py`` (see containers/python/Dockerfile).
 """
 
 from __future__ import annotations

@@ -1,99 +1,177 @@
 name: Containers
 
-# Builds the benchmark images for CPU nodes (CPU, znver3) and GPU nodes (GPU,
-# sapphirerapids + H100) and pushes them to ghcr.io as SIFs (ORAS):
-#   ghcr.io/<owner>/<repo>/<image>:<target>-<short sha>   and   :<target>-latest
-# Fetch them on the cluster with containers/pull.sh.
+# Builds the benchmark images with Docker Buildx Bake (docker-bake.hcl) for
+# CPU nodes (CPU, znver3) and GPU nodes (GPU, sapphirerapids + H100), tests them
+# (containers/smoke.sh) and, on main or a manual run, pushes them to
+#   ghcr.io/<owner>/<repo>/<image>:<cluster>-<short sha>   and   :<cluster>-latest
+# Fetch them on the cluster with containers/pull.sh (apptainer pull docker://...).
 #
-# Runs when the container definitions change on main, or by hand
-# (Actions -> Containers -> Run workflow), optionally for a subset.
+# Stages: lint -> base (the shared stages, once per cluster) -> images (one job
+# per image and cluster, in parallel, starting from the base's cache). Every
+# stage's result is kept in a registry build cache, so a run rebuilds only the
+# stages whose recipe or source ref changed; an unchanged run takes minutes.
+# Pull requests write their own cache (read before main's) and push no images.
 
 on:
+  pull_request:
+    paths:
+      - "containers/**"
+      - "docker-bake.hcl"
+      - ".hadolint.yaml"
+      - ".github/workflows/containers.yml"
   push:
     branches: [main]
     paths:
-      - "containers/*.def"
-      - "containers/build.sh"
-      - "containers/scripts/**"
+      - "containers/**"
+      - "docker-bake.hcl"
+      - ".hadolint.yaml"
       - ".github/workflows/containers.yml"
   workflow_dispatch:
     inputs:
       images:
         description: "Images (space-separated): oskar astron hyperdrive python hyperdrive-opt"
         default: "oskar astron hyperdrive python"
-      targets:
-        description: "Targets (space-separated): cpu gpu"
+      clusters:
+        description: "Clusters (space-separated): cpu gpu"
         default: "cpu gpu"
-
-permissions:
-  contents: read
-  packages: write
 
 concurrency:
   group: containers-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Lower case, as registries require (github.repository keeps the owner's case).
+  REGISTRY: ghcr.io/alecthomson/ska-low-substation-gpu-tests
+  CACHE_REF: ghcr.io/alecthomson/ska-low-substation-gpu-tests/cache
+  CACHE_SCOPE: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || '' }}
+  # A fork's pull request can't write to the registry: it builds from main's cache only.
+  CACHE_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+  PUBLISH: ${{ github.event_name != 'pull_request' }}
 
 jobs:
-  matrix:
-    runs-on: ubuntu-24.04   # apptainer .deb needs libfuse3-3 (not in 26.04)
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install actionlint-py hadolint-py shellcheck-py
+      - run: hadolint containers/*/Dockerfile
+      - run: actionlint
+      - run: shellcheck containers/*.sh containers/base/*.sh
+      - name: Bake file resolves for both clusters
+        run: |
+          for cluster in cpu gpu; do
+            CLUSTER=${cluster} docker buildx bake --print default base hyperdrive-opt > /dev/null
+          done
+
+  plan:
+    runs-on: ubuntu-24.04
     outputs:
-      include: ${{ steps.m.outputs.include }}
+      clusters: ${{ steps.m.outputs.clusters }}
+      images: ${{ steps.m.outputs.images }}
     steps:
       - id: m
         env:
-          IMAGES: ${{ github.event.inputs.images || 'oskar astron hyperdrive python' }}
-          TARGETS: ${{ github.event.inputs.targets || 'cpu gpu' }}
+          IMAGES: ${{ inputs.images || 'oskar astron hyperdrive python' }}
+          CLUSTERS: ${{ inputs.clusters || 'cpu gpu' }}
         run: |
-          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import json, os
-          inc = [{"image": i, "target": t} for t in os.environ["TARGETS"].split() for i in os.environ["IMAGES"].split()]
-          print("include=" + json.dumps(inc))
-          EOF
+          echo "images=$(jq -cn --arg s "${IMAGES}" '$s | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
+          echo "clusters=$(jq -cn --arg s "${CLUSTERS}" '$s | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
 
-  build:
-    needs: matrix
-    runs-on: ubuntu-24.04   # apptainer .deb needs libfuse3-3 (not in 26.04)
-    timeout-minutes: 360
+  base:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.matrix.outputs.include) }}
-    name: ${{ matrix.image }} (${{ matrix.target }})
+        cluster: ${{ fromJSON(needs.plan.outputs.clusters) }}
+    name: base (${{ matrix.cluster }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: write
     env:
-      APPTAINER_VERSION: "1.3.6"
+      CLUSTER: ${{ matrix.cluster }}
     steps:
       - uses: actions/checkout@v4
-
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
             /usr/local/share/boost /usr/local/.ghcup /usr/share/swift || true
-          sudo docker image prune --all --force || true
-          df -h / /mnt
+          df -h /
+      # casacore's measures data are downloaded again each month.
+      - run: echo "MEASURES_REFRESH=$(date -u +%Y-%m)" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.CACHE_PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the shared stages
+        run: docker buildx bake base --progress=plain
 
-      - name: Install Apptainer
+  images:
+    needs: [plan, base]
+    strategy:
+      fail-fast: false
+      matrix:
+        cluster: ${{ fromJSON(needs.plan.outputs.clusters) }}
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
+    name: ${{ matrix.image }} (${{ matrix.cluster }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CLUSTER: ${{ matrix.cluster }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
         run: |
-          wget -q "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_amd64.deb"
-          sudo apt-get update -q && sudo apt-get install -y -q "./apptainer_${APPTAINER_VERSION}_amd64.deb"
-          apptainer --version
-
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/.ghcup /usr/share/swift || true
+          df -h /
+      - name: Settings
+        run: |
+          echo "MEASURES_REFRESH=$(date -u +%Y-%m)" >> "$GITHUB_ENV"
+          if [[ "${PUBLISH}" == "true" ]]; then
+            echo "TAGS=${GITHUB_SHA::7},latest" >> "$GITHUB_ENV"
+            echo "REVISION=${GITHUB_SHA}" >> "$GITHUB_ENV"
+          else
+            echo "TAGS=ci" >> "$GITHUB_ENV"
+          fi
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: env.CACHE_PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Loaded into Docker for the smoke test, then pushed from there.
       - name: Build
+        run: docker buildx bake "${IMAGE}" --set "${IMAGE}.output=type=docker" --provenance=false --progress=plain
+      - name: Smoke test
         run: |
-          sudo mkdir -p /mnt/sif /mnt/apptainer-tmp /mnt/apptainer-cache
-          # Not `sudo -E`: that keeps HOME, so root would create ~/.apptainer and
-          # the push step (as the runner user) couldn't write its login there.
-          sudo env CI=1 APPTAINER_BUILD_FLAGS= SKSGPU_ENV_FILE=/dev/null HOME=/root \
-            SKSGPU_SIF=/mnt/sif APPTAINER_TMPDIR=/mnt/apptainer-tmp APPTAINER_CACHEDIR=/mnt/apptainer-cache \
-            containers/build.sh "${{ matrix.target }}" "${{ matrix.image }}"
-          sudo chown "$USER" /mnt/sif/*.sif
-          sudo chown -R "$USER" "$HOME/.apptainer" 2>/dev/null || true
-          ls -lh /mnt/sif
-
-      - name: Push to ghcr.io
+          first_tag=${TAGS%%,*}
+          containers/smoke.sh "${IMAGE}" "${REGISTRY}/${IMAGE}:${CLUSTER}-${first_tag}"
+      - name: Size
         run: |
-          repo=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          sif="/mnt/sif/${{ matrix.image }}-${{ matrix.target }}.sif"
-          echo "${{ secrets.GITHUB_TOKEN }}" | apptainer registry login --username "${{ github.actor }}" --password-stdin oras://ghcr.io
-          for tag in "${{ matrix.target }}-${GITHUB_SHA::7}" "${{ matrix.target }}-latest"; do
-            apptainer push "$sif" "oras://$repo/${{ matrix.image }}:$tag"
+          first_tag=${TAGS%%,*}
+          size=$(docker image inspect --format '{{.Size}}' "${REGISTRY}/${IMAGE}:${CLUSTER}-${first_tag}")
+          echo "${IMAGE} (${CLUSTER}): $(numfmt --to=iec "${size}") uncompressed" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Push
+        if: env.PUBLISH == 'true'
+        run: |
+          IFS=, read -ra tags <<<"${TAGS}"
+          for tag in "${tags[@]}"; do
+            docker push "${REGISTRY}/${IMAGE}:${CLUSTER}-${tag}"
           done
+          echo "apptainer pull docker://${REGISTRY}/${IMAGE}:${CLUSTER}-${tags[0]}" >> "$GITHUB_STEP_SUMMARY"

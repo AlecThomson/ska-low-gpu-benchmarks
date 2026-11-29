@@ -11,10 +11,10 @@ through this list against the logs in `$SKSGPU_DATA/sksgpu/results/S/logs/<run_i
 | 3 | DP3 beam keys: `usebeammodel`, `beammode`, `elementmodel=<EveryBeam name>`, and how DP3/WSClean find the `skalow` and EEP-grid coefficient files | `tasks/calibrate.py`, `tasks/predict.py` | Add keys or env via `tools.yaml: dp3_beam_args` |
 | 4 | hyperdrive reads OSKAR MSs with the right pol/UVW convention | calibrate gains gate | `tools.yaml: hyperdrive_extra_args: ["--convention", "oskar"]` |
 | 5 | WSClean `-grid-with-beam -beam-model <name>` works for the OSKAR/SKA-Low telescope | `tasks/imaging.py` | Adjust names in `beam_models` |
-| 6 | ska-sdp-func exposes `grid_data.GridderUvwEsFft` and builds with CUDA from pip | `kernels.py`, `containers/python.def` | Fix the import, or the build `CMAKE_ARGS` |
+| 6 | ska-sdp-func exposes `grid_data.GridderUvwEsFft` and builds with CUDA from pip | `kernels.py`, `containers/python/Dockerfile` | Fix the import, or the build `CMAKE_ARGS` |
 | 7 | hyperdrive/OSKAR log lines give useful stage timings | `parsers.py` | Add the captured logs to `tests/fixtures/` and tighten the parsers |
 | 8 | Gains gate thresholds (5% amplitude, 5° phase) suit the sky truncation and noise | `tasks/calibrate.py` | Tune `max_amp_err` / `max_phase_err_deg` |
-| 9 | The GitHub Actions container builds fit in the runners' disk and 6 h limit (astron is the biggest) | `.github/workflows/containers.yml` | Build that image locally on a login/interactive node with `containers/build.sh` |
+| 9 | The GitHub Actions container builds fit in the runners' disk and 6 h limit (astron is the biggest) | `.github/workflows/containers.yml` | Split the image's stages over more jobs, or build it with `docker buildx bake` on a machine with Docker |
 
 ## Known approximations (documented, timing unaffected)
 
