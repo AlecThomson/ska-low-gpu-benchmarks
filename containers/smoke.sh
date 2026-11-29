@@ -114,7 +114,10 @@ case "${name}" in
 import casacore.tables, casacore.measures
 print('numpy', numpy.__version__, 'ducc0', ducc0.__version__)"
         if run test -d /opt/venv/lib/python3.12/site-packages/cupy; then
-            check "GPU modules" "" python -c "import cupy, ska_sdp_func.grid_data; print('cupy', cupy.__version__)"
+            # cupy creates its kernel cache ($HOME/.cupy) on import; on the
+            # clusters HOME is mounted, here it isn't, so point it at /tmp.
+            check "GPU modules" "" env CUPY_CACHE_DIR=/tmp/cupy \
+                python -c "import cupy, ska_sdp_func.grid_data; print('cupy', cupy.__version__)"
         fi
         check "ska_benchmark.py" "feko-dir" python /opt/mwa_hyperbeam/benches/ska_benchmark.py --help
         ;;
