@@ -79,10 +79,13 @@ jobs:
       - name: Build
         run: |
           sudo mkdir -p /mnt/sif /mnt/apptainer-tmp /mnt/apptainer-cache
-          sudo -E env CI=1 APPTAINER_BUILD_FLAGS= SKSGPU_ENV_FILE=/dev/null \
+          # Not `sudo -E`: that keeps HOME, so root would create ~/.apptainer and
+          # the push step (as the runner user) couldn't write its login there.
+          sudo env CI=1 APPTAINER_BUILD_FLAGS= SKSGPU_ENV_FILE=/dev/null HOME=/root \
             SKSGPU_SIF=/mnt/sif APPTAINER_TMPDIR=/mnt/apptainer-tmp APPTAINER_CACHEDIR=/mnt/apptainer-cache \
             containers/build.sh "${{ matrix.target }}" "${{ matrix.image }}"
           sudo chown "$USER" /mnt/sif/*.sif
+          sudo chown -R "$USER" "$HOME/.apptainer" 2>/dev/null || true
           ls -lh /mnt/sif
 
       - name: Push to ghcr.io

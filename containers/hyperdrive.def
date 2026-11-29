@@ -22,7 +22,9 @@ From: {{ BASE }}
     apt-get update
     apt-get install -y --no-install-recommends build-essential cmake git ca-certificates curl \
         pkg-config clang libclang-dev gfortran flex bison libfftw3-dev liblapack-dev libopenblas-dev \
-        libboost-dev libcfitsio-dev libhdf5-dev wcslib-dev
+        libboost-dev libboost-test-dev libboost-date-time-dev libboost-filesystem-dev \
+        libboost-program-options-dev libboost-system-dev libgsl-dev libeigen3-dev \
+        libcfitsio-dev libhdf5-dev wcslib-dev
     rm -rf /var/lib/apt/lists/*
     export CARGO_BUILD_JOBS={{ JOBS }} MAKEFLAGS=-j{{ JOBS }} CMAKE_BUILD_PARALLEL_LEVEL={{ JOBS }}
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
