@@ -65,10 +65,10 @@ def test_env_defaults_syntax(monkeypatch):
 
     monkeypatch.delenv("ZZ_UNSET", raising=False)
     monkeypatch.setenv("ZZ_EMPTY", "")
-    monkeypatch.setenv("ZZ_SET", "gpu")
+    monkeypatch.setenv("ZZ_SET", "a100")
     assert expand_env("${ZZ_UNSET:-gpu}") == "gpu"
     assert expand_env("${ZZ_EMPTY:-gpu}") == "gpu"
-    assert expand_env("${ZZ_SET:-gpu}") == "gpu"
+    assert expand_env("${ZZ_SET:-gpu}") == "a100"
     assert expand_env("${ZZ_UNSET:-}") == ""
     assert expand_env("${ZZ_UNSET}") == "${ZZ_UNSET}"
     assert parse_dotenv("Q=${ZZ_UNSET:-debug}")["Q"] == "debug"
