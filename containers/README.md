@@ -110,3 +110,42 @@ gcc -march=native -Q --help=target | grep -E 'march=|mavx512f '
 
 Requires Apptainer ≥ 1.2, for `%arguments` / `--build-arg`. Versions are
 pinned in `build.sh` and mirrored in `config/tools.yaml`.
+
+## Dependency audit (2026-11-29)
+
+Every definition was checked statically against its sources at the pinned
+versions. For each project the audit listed the packages its build looks for
+(`find_package`), its minimum versions, its build options and their defaults,
+what it downloads during configure, and its git submodules. These were compared
+with what each definition installs on Ubuntu 24.04 and with what the
+`nvidia/cuda:12.6.3-devel-ubuntu24.04` base image already contains.
+
+| Project (pin) | Requires (relevant options) | Provided by |
+|---|---|---|
+| casacore v3.8.2 | CMake 3.6, Boost 1.73, BISON 3, FLEX, CFITSIO 3.03, WCSLIB 4.20, FFTW3 (single, double, threads), LAPACK/BLAS, HDF5 (`USE_HDF5`), GSL (Dysco). Sisco needs LibDeflate 1.19, so it's turned off. Python bindings and readline are off. | apt (24.04: CMake 3.28, Boost 1.83, bison 3.8, wcslib 8.2, GSL 2.7) |
+| AOFlagger v3.4.0 | casacore (casa, ms, tables, measures), Boost date_time/system (+ test lib), Lua 5.3, PNG, CFITSIO, WCSLIB, LAPACK/BLAS, HDF5, Python + pybind11 (submodule). GUI is off. | apt + our casacore |
+| EveryBeam `3db2ce9` | casacore 3.6 or newer, Boost 1.73, CFITSIO, FFTW3f, GSL, LAPACK/BLAS, OpenMP, WCSLIB, HDF5 CXX. Downloads and builds ska-sdp-func during configure, which needs Eigen3. | apt (+ `libeigen3-dev`) + our casacore |
+| IDG 1.3.0 | Boost, LAPACK, OpenMP; CUDA build: CUDAToolkit and cudawrappers (downloaded). MKL, MPI, PMT and Python are all off by default. | apt + CUDA base image |
+| DP3 `b44a227` (master) | CMake 3.15, AOFlagger 3.1 or newer, EveryBeam, Boost 1.73 filesystem/program_options, CFITSIO, GSL 2.2, LAPACK/BLAS, WCSLIB, HDF5 CXX, NumPy; CUDA build: CUDA, NVML, NVTX, cudawrappers (downloaded). | apt + CUDA base image (`cuda-nvml-dev`, `cuda-nvtx`) |
+| WSClean v3.8 | CMake 3.23, casacore 3.6 or newer, Boost 1.73 filesystem/program_options, CFITSIO, GSL, LAPACK, WCSLIB, HDF5 CXX, pybind11 (CONFIG). Downloads aocommon, schaapcommon and radler during configure; radler needs casacore 3.6 or newer, GSL, WCSLIB and pybind11 (its docs and tests are off). | apt (`pybind11-dev`) + our casacore |
+| hyperdrive fork `0051b17` | Rust; the vendored EveryBeam 0.9.0 and casacore 3.8.2 (built by `everybeam-sys`, with Sisco off) need curl, git, gfortran, flex/bison, Boost (+ test lib), GSL, FFTW3, LAPACK/BLAS, CFITSIO, WCSLIB and Eigen; hdf5-src and fitsio-src need CMake and a C compiler; CUDA needs nvcc. | apt + rustup + CUDA base image |
+| python image | ducc0 (built from source; pybind11 at build time), hyperbeam `ska-port` (maturin, Rust, clang, CMake), ska-sdp-func (CMake, Eigen3, CUDA), plus wheels for everybeam 0.9.1, python-casacore 3.8.1, casadata, h5py and cupy-cuda12x (all have Python 3.12 Linux wheels). | apt + pip + rustup |
+
+**Version pairing.** DP3 v6.6 is tested against an EveryBeam commit that has
+no gridded-EEP model. DP3 `master` pins EveryBeam `3db2ce9`, which has both
+`gridded_eep` and `skalow_feko`. WSClean v3.8 is tested against the older
+`96b0fc3`, but it uses none of the EveryBeam APIs changed between the two
+commits. So the image builds EveryBeam `3db2ce9` with DP3 `master` and
+WSClean v3.8.
+
+**Programs run at configure time.** EveryBeam, DP3 and WSClean compile and
+run small casacore-linked programs during configure, and DP3 also runs a BLAS
+check. A GPU nodes image may be built on a runner without AVX-512, so casacore is
+compiled without `-march`. Those programs are trivial and run anywhere.
+EveryBeam's own AVX check must see the same flags as the library, because its
+consumers compare the two.
+
+**Known gap.** PyPI only has everybeam 0.9.1, which predates gridded EEP. So
+in `ska_benchmark.py`, the EveryBeam side of the `eep-grid` comparison will
+report an error instead of a time. The analytic and FEKO comparisons are
+unaffected, and DP3/WSClean use the C++ EveryBeam built above.
