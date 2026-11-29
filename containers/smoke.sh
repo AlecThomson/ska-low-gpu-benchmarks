@@ -8,7 +8,8 @@
 # a HOME that doesn't exist. Checks:
 #   1. the build record (/opt/sksgpu-build.json) is there;
 #   2. every ELF file under /opt resolves all its shared libraries, except the
-#      GPU driver's, which Apptainer's --nv brings from the host;
+#      GPU driver's, which Apptainer's --nv brings from the host, and cupy's
+#      optional backends (cuTENSOR, NCCL, cuDNN), which load only when used;
 #   3. the tools start (versions, imports). A tool that needs the GPU driver to
 #      load, or instructions this machine's CPU lacks (a GPU nodes image on a
 #      runner without AVX-512), is reported and skipped, not failed: check 2
@@ -18,9 +19,12 @@ set -euo pipefail
 name=${1:?usage: smoke.sh <name> <image>}
 image=${2:?usage: smoke.sh <name> <image>}
 driver_libs='lib(cuda|nvidia-ml|nvidia-[a-z0-9-]+)\.so'
+# cupy's optional backends, loaded only when used (the benchmarks don't)
+optional_libs='cupy_backends/.*lib(cutensor|cutensorMg|nccl|cudnn|cusparseLt)\.so'
 
+# No entrypoint: apptainer exec doesn't run it (the CUDA images' prints a banner).
 run() {
-    docker run --rm --read-only --tmpfs /tmp -w /tmp \
+    docker run --rm --entrypoint= --read-only --tmpfs /tmp -w /tmp \
         --user 54321:54321 -e HOME=/nonexistent \
         "${image}" "$@"
 }
@@ -49,7 +53,7 @@ for root, dirs, files in os.walk("/opt"):
         for line in ldd.splitlines():
             if "not found" in line:
                 print(path + ": " + line.strip())
-' | grep -v -E "${driver_libs}" || true)
+' | grep -v -E "${driver_libs}" | grep -v -E "${optional_libs}" || true)
 if [[ -n "${unresolved}" ]]; then
     echo "FAIL: unresolved shared libraries:"
     echo "${unresolved}"
