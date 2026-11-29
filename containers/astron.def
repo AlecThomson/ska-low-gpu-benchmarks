@@ -18,6 +18,7 @@ From: {{ BASE }}
     DP3_REF=v6.6
     WSCLEAN_REF=v3.8
     AOFLAGGER_REF=v3.4.0
+    CASACORE_REF=v3.8.2
 
 %environment
     export LC_ALL=C.UTF-8
@@ -29,7 +30,7 @@ From: {{ BASE }}
     apt-get update
     apt-get install -y --no-install-recommends \
         build-essential cmake ninja-build git ca-certificates wget pkg-config gfortran \
-        casacore-dev casacore-data libcfitsio-dev libfftw3-dev libgsl-dev libhdf5-dev \
+        casacore-data flex bison libcfitsio-dev libfftw3-dev libgsl-dev libhdf5-dev \
         libboost-date-time-dev libboost-filesystem-dev libboost-program-options-dev \
         libboost-system-dev libboost-test-dev liblapack-dev libopenblas-dev \
         python3-dev python3-numpy pybind11-dev liblua5.3-dev libpng-dev libxml2-dev \
@@ -54,6 +55,13 @@ From: {{ BASE }}
         cmake --build build -j{{ JOBS }} && cmake --install build
         cd / && rm -rf /src/$name
     }
+    # EveryBeam needs casacore >= 3.6; Ubuntu 24.04 packages 3.5, so build it
+    # (and point it at the packaged measures data).
+    build casacore https://github.com/casacore/casacore.git {{ CASACORE_REF }} \
+        -DBUILD_TESTING=OFF -DBUILD_PYTHON=OFF -DBUILD_PYTHON3=OFF -DUSE_OPENMP=ON \
+        -DUSE_HDF5=ON -DUSE_FFTW3=ON -DUSE_THREADS=ON -DUSE_READLINE=OFF \
+        -DDATA_DIR=/usr/share/casacore/data
+    ldconfig
     build aoflagger https://gitlab.com/aroffringa/aoflagger.git {{ AOFLAGGER_REF }} -DENABLE_GUI=OFF
     build everybeam https://git.astron.nl/RD/EveryBeam.git {{ EVERYBEAM_REF }} -DBUILD_WITH_PYTHON=OFF
     build idg https://git.astron.nl/RD/idg.git {{ IDG_REF }} -DBUILD_LIB_CPU=ON -DBUILD_LIB_CUDA=${CUDA_ON}
@@ -64,7 +72,7 @@ From: {{ BASE }}
     cat > /opt/sksgpu-build.json <<EOF
 {"image": "{{ IMAGE }}", "gpu": "{{ GPU }}", "march": "{{ MARCH }}", "march_resolved": "{{ MARCH_RESOLVED }}",
  "cuda_arch": "{{ CUDA_ARCH }}", "cflags": "${FLAGS}",
- "refs": {"everybeam": "{{ EVERYBEAM_REF }}", "idg": "{{ IDG_REF }}", "dp3": "{{ DP3_REF }}",
+ "refs": {"casacore": "{{ CASACORE_REF }}", "everybeam": "{{ EVERYBEAM_REF }}", "idg": "{{ IDG_REF }}", "dp3": "{{ DP3_REF }}",
           "wsclean": "{{ WSCLEAN_REF }}", "aoflagger": "{{ AOFLAGGER_REF }}"},
  "built": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
 EOF
