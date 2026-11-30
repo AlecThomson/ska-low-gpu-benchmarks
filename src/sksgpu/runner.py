@@ -588,11 +588,11 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
             log.error("run failed (exit %s); see %s", code, log_file)
             break  # no point repeating a failing command
     if ctx.work_dir and out_dir != log_dir and not ctx.keep_outputs:
-        # Keep small text outputs (setup logs, JSON) next to the logs; drop the rest.
+        # Keep small outputs (setup logs, JSON, calibration solutions) next to the logs; drop the rest.
         for f in out_dir.glob("*"):
             if (
                 f.is_file()
-                and f.suffix in (".log", ".json", ".ini", ".txt")
+                and f.suffix in (".log", ".json", ".ini", ".txt", ".h5", ".fits")
                 and f.stat().st_size < 10_000_000
             ):
                 shutil.copy2(f, log_dir / f.name)

@@ -17,6 +17,7 @@ from . import (
     base_params,
     beam_data_placeholder,
     beam_names,
+    dp3_beam_interval,
     hyperbeam_variants,
     hyperdrive_container,
 )
@@ -42,7 +43,7 @@ def _dp3(cfg, point, ds) -> RunSpec:
             "predict.usebeammodel=true",
             "predict.beammode=default",
             f"predict.elementmodel={names['everybeam']}",
-            f"predict.beam_interval={(cfg.tools.get('beam_cadence') or {}).get('time_interval_s', 120)}",
+            f"predict.beam_interval={dp3_beam_interval(cfg, point):g}",
         ]
         data = beam_data_placeholder(point["beam"])
         if data:  # the EEP grid file or the FEKO directory, not EveryBeam's default

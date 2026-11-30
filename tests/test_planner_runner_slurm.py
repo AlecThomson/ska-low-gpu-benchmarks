@@ -288,3 +288,37 @@ def test_gains_are_judged_only_with_the_simulation_beam(cfg, tmp_path, monkeypat
     recorded = validate.check_gains({**spec, "gate": False}, {})
     assert judged["ok"] is False and recorded["ok"] is None
     assert recorded["amp_err_median"] == judged["amp_err_median"] > 0
+
+
+def test_gain_errors_flag_conjugated_solutions():
+    import numpy as np
+
+    from sksgpu.validate import gain_errors
+
+    rng = np.random.default_rng(3)
+    n = 6
+    g = np.zeros((1, n, 2, 2), dtype=complex)
+    ph = np.deg2rad(30) * rng.standard_normal((n, 2))
+    g[0, :, 0, 0] = (1 + 0.1 * rng.standard_normal(n)) * np.exp(1j * ph[:, 0])
+    g[0, :, 1, 1] = (1 + 0.1 * rng.standard_normal(n)) * np.exp(1j * ph[:, 1])
+    good = gain_errors(g.copy(), g)
+    assert good["orientation"] == "direct" and good["phase_err_median_deg"] < 1e-6 and "note" not in good
+    assert len(good["per_station"]) == n
+    inv = gain_errors(np.linalg.inv(g), g)
+    assert inv["orientation"] == "inverse" and inv["amp_err_median"] < 1e-9
+    conj = gain_errors(np.conj(g), g)
+    # Neither accepted orientation fits (direct: phases off; inverse: amplitudes off),
+    # so it fails; conjugation fits exactly and is flagged.
+    assert conj["amp_err_median"] > 0.05 or conj["phase_err_median_deg"] > 5
+    assert conj["orientations"]["conjugate"] == [0.0, 0.0] and "conjugat" in conj["note"]
+
+
+@needs_array
+def test_dp3_beam_interval_fits_the_observation(cfg, env_dirs):
+    plan = build_plan(cfg, "S")
+    dur = cfg.tier("S")["reference"]["duration_s"]
+    dp3 = [sp for sp in plan.specs if sp.tool == "dp3" and any("beam_interval" in a for a in sp.argv)]
+    assert dp3
+    for sp in dp3:
+        (arg,) = [a for a in sp.argv if ".beam_interval=" in a]
+        assert float(arg.split("=")[1]) == min(dur, cfg.tools["beam_cadence"]["time_interval_s"])
