@@ -51,6 +51,10 @@ tiers:
         image_size: [256]
       io:
         array: [smoke_nosub, smoke]
+      # DP3's predicted sky vs the simulation, per baseline type (full stations,
+      # substations): the data are noiseless and their sky is the model.
+      model:
+        array: [smoke_nosub, smoke]
 
   M:
     reference: &ref_m

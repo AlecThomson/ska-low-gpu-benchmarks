@@ -149,3 +149,39 @@ def test_kernel_ducc0_runs(tmp_path):
         main(["--ms", str(ms), "--impl", "ducc0", "--size", "64", "--scale-arcsec", "60", "--repeats", "1"])
         == 0
     )
+
+
+def test_model_check_per_baseline_type(tmp_path):
+    import shutil
+
+    from casacore.tables import table
+
+    from sksgpu.validate import check_model, substation_mask
+
+    rng = np.random.default_rng(0)
+    stations = []
+    for i, n in enumerate((8, 8, 4)):  # the last is a "substation": fewer elements
+        el = np.column_stack([rng.uniform(-10, 10, n), rng.uniform(-10, 10, n), np.zeros(n)])
+        stations.append(Station(f"S{i}", f"S{i}", [100.0 * i, 50.0 * i, 0.0], 0.0, el, list(range(n))))
+    model = ArrayModel("mini", SITE.tolist(), stations)
+    ms = tmp_path / "data.ms"
+    _make_ms(ms, model, n_time=8)
+    with table(str(ms), readonly=False, ack=False) as t:  # a model with some structure
+        d = t.getcol("DATA")
+        t.putcol("DATA", d * np.exp(1j * rng.uniform(-3, 3, d.shape[:2]))[..., None].astype(np.complex64))
+    shutil.copytree(ms, tmp_path / "model.ms")  # the true model, before the gains
+    corrupt_ms(ms, {"seed": 3, "gain_amp_sigma": 0.1, "gain_phase_sigma_deg": 30.0,
+                    "solution_interval_timesteps": 8}, tmp_path / "gains.npz")  # fmt: skip
+    assert list(substation_mask(ms)) == [False, False, True]
+    spec = {"data": str(ms), "model": str(tmp_path / "model.ms"), "truth": str(tmp_path / "gains.npz")}
+    good = check_model(spec, {})
+    assert good["ok"] and good["full-sub"]["phase_err_median_deg"] < 0.01 and "sub-sub" not in good
+    # A model 14 degrees off on the baselines to the substation, as DP3 looked in the smoke test.
+    with table(str(tmp_path / "model.ms"), readonly=False, ack=False) as t:
+        m, a1, a2 = t.getcol("DATA"), t.getcol("ANTENNA1"), t.getcol("ANTENNA2")
+        sub = (a1 == 2) | (a2 == 2)
+        m[sub] *= np.exp(1j * np.deg2rad(14.0)).astype(np.complex64)
+        t.putcol("DATA", m)
+    bad = check_model(spec, {})
+    assert not bad["ok"] and bad["full-full"]["phase_err_median_deg"] < 0.01
+    assert abs(bad["full-sub"]["phase_mean_deg"] - 14.0) < 0.1

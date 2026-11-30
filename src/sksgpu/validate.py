@@ -191,7 +191,83 @@ def compare_model_vis(
     return {"rel_rms_diff": rel, "rows": int(n)}
 
 
-CHECKS = {"exists": check_exists, "gains_vs_truth": check_gains}
+def _rows(ms: Path, column: str = "DATA"):
+    from casacore.tables import table
+
+    with table(str(ms), ack=False) as t:
+        return (
+            t.getcol("TIME"),
+            t.getcol("ANTENNA1"),
+            t.getcol("ANTENNA2"),
+            t.getcol(column),
+        )
+
+
+def substation_mask(ms: Path) -> np.ndarray:
+    """True for stations with fewer elements than the largest (substations), from PHASED_ARRAY."""
+    from casacore.tables import table
+
+    with table(str(Path(ms) / "PHASED_ARRAY"), ack=False) as pa:
+        n = np.array([max(np.shape(pa.getcell("ELEMENT_OFFSET", i))) for i in range(pa.nrows())])
+    return n < n.max()
+
+
+def check_model(spec: dict, values: dict) -> dict:
+    """A tool's model visibilities against the truth, per baseline type.
+
+    The data are noiseless and their sky is the model, so the true model is
+    V = G_p^-1 D G_q^-H with the simulated gains G. For XX and YY, report the
+    median amplitude ratio error and phase difference of model / truth for
+    full-full, full-sub and sub-sub baselines (stations with fewer elements
+    than the largest are substations)."""
+    data_ms, model_ms = _fmt(spec["data"], values), _fmt(spec["model"], values)
+    truth = np.load(_fmt(spec["truth"], values))
+    gains, interval, times = truth["gains"], int(truth["interval"]), truth["times"]
+    t_d, a1, a2, d = _rows(data_ms)
+    t_m, b1, b2, m = _rows(model_ms)
+    # Match rows by (time, antenna1, antenna2): the tool may write them in another order.
+    key = {
+        (round(float(t), 3), int(p), int(q)): i for i, (t, p, q) in enumerate(zip(t_m, b1, b2, strict=True))
+    }
+    idx = np.array(
+        [key.get((round(float(t), 3), int(p), int(q)), -1) for t, p, q in zip(t_d, a1, a2, strict=True)]
+    )
+    keep = (idx >= 0) & (a1 != a2)
+    t_d, a1, a2, d, m = t_d[keep], a1[keep], a2[keep], d[keep], m[idx[keep]]
+    block = np.clip(np.searchsorted(times, t_d) // interval, 0, len(gains) - 1)
+    gp_inv = np.linalg.inv(gains[block, a1])[:, None]
+    gq_inv_h = np.conj(np.swapaxes(np.linalg.inv(gains[block, a2]), -1, -2))[:, None]
+    v = gp_inv @ d.reshape(*d.shape[:2], 2, 2) @ gq_inv_h
+    mm = m.reshape(*m.shape[:2], 2, 2)
+    sub = substation_mask(data_ms)
+    kind = np.where(sub[a1] & sub[a2], "sub-sub", np.where(sub[a1] | sub[a2], "full-sub", "full-full"))
+    out, ok = {}, True
+    for k in ("full-full", "full-sub", "sub-sub"):
+        sel = kind == k
+        if not sel.any():
+            continue
+        tv = np.stack([v[sel][..., 0, 0], v[sel][..., 1, 1]], -1).ravel()
+        tm = np.stack([mm[sel][..., 0, 0], mm[sel][..., 1, 1]], -1).ravel()
+        good = np.abs(tv) > 1e-6 * np.nanmax(np.abs(tv))
+        with np.errstate(all="ignore"):
+            r = tm[good] / tv[good]
+        amp = float(np.nanmedian(np.abs(np.abs(r) - 1)))
+        ph = np.angle(r, deg=True)
+        out[k] = {
+            "baselines": int(len(np.unique(a1[sel] * 10_000 + a2[sel]))),
+            "amp_err_median": round(amp, 4),
+            "phase_err_median_deg": round(float(np.nanmedian(np.abs(ph))), 2),
+            "phase_mean_deg": round(float(np.nanmean(ph)), 2),
+        }
+        ok &= amp <= spec.get("max_amp_err", 0.02) and out[k]["phase_err_median_deg"] <= spec.get(
+            "max_phase_err_deg", 2.0
+        )
+    if not spec.get("gate", True):
+        return {"ok": None, **out}
+    return {"ok": bool(ok), **out}
+
+
+CHECKS = {"exists": check_exists, "gains_vs_truth": check_gains, "model_vs_truth": check_model}
 
 
 def run(spec: dict, values: dict) -> dict:
