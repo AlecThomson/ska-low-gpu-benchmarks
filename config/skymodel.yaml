@@ -28,9 +28,20 @@ columns:
   major_arcsec: a             # Gaussian FWHM major; null -> point sources
   minor_arcsec: b
   pa_deg: pa
+  psf_major_arcsec: null      # optional: PSF size, if the sizes above include it (deconvolved)
+  psf_minor_arcsec: null
   q_jy: null                  # optional polarisation
   u_jy: null
   v_jy: null
+
+# For catalogues with sub-band fluxes but no spectral index: fit alpha (and,
+# with `fit: curved`, curvature) per source. Leave band_flux_pattern null to
+# use the `alpha`/`curvature` columns instead.
+spectral_fit:
+  band_flux_pattern: null     # regex whose first group is the band in MHz, e.g. '^Fint(\d{3})$'
+  band_error_prefix: null     # e.g. 'e_' for the error column of each band
+  fit: power_law              # power_law | curved
+  min_bands: null             # default: 3 (power_law), 4 (curved)
 
 units:
   # Multiply catalogue values by these to get the internal units above.

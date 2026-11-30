@@ -96,7 +96,14 @@ def cmd_preflight(cfg: Config, args) -> int:
     used.add("oskar")
     apptainer = (cfg.tools.get("apptainer") or {}).get("binary", "apptainer")
     if containers and not shutil.which(apptainer):
-        problems.append(f"{apptainer} not on PATH (module load apptainer?)")
+        from .slurm import module_list
+
+        if any("apptainer" in m or "singularity" in m for m in module_list(cfg.cluster)):
+            notes.append(
+                f"{apptainer} isn't on PATH here; jobs get it from `module load` ({cfg.cluster['modules']})"
+            )
+        else:
+            problems.append(f"{apptainer} not on PATH (module load apptainer?)")
     devs = ["cpu", "gpu"] if args.device in (None, "all") else [args.device]
     for c in sorted(used):
         entry = containers.get(c)
