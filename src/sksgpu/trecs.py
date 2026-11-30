@@ -44,6 +44,7 @@ import socket
 import time
 import urllib.error
 import urllib.request
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -168,23 +169,62 @@ def _request(url: str, start: int = 0):
     return urllib.request.urlopen(req, timeout=60)  # noqa: S310 (https/http URLs from config)
 
 
-def download(url: str, dest: Path, retries: int = 5, chunk: int = 1 << 20) -> Path:
-    """Download ``url`` to ``dest``, resuming a partial file, with retries."""
+class IncompleteDownloadError(OSError):
+    """The server closed the connection before sending the whole file."""
+
+
+class CorruptDownloadError(Exception):
+    """A downloaded file that is complete as transferred but unusable (e.g. a truncated gzip)."""
+
+
+def _expected_total(resp, already: int) -> int | None:
+    """The full size of the file being sent: Content-Range's total, else Content-Length + bytes held."""
+    rng = resp.headers.get("Content-Range") or ""
+    total = rng.rpartition("/")[2].strip()
+    if total.isdigit():
+        return int(total)
+    length = (resp.headers.get("Content-Length") or "").strip()
+    return already + int(length) if length.isdigit() else None
+
+
+def download(url: str, dest: Path, retries: int = 5, chunk: int = 1 << 20, fresh: bool = False) -> Path:
+    """Download ``url`` to ``dest``, resuming a partial file, with retries.
+
+    A partial file is resumed only from the URL it came from (recorded next to it in
+    ``<name>.partial.url``): mirrors compress their .gz files separately, so their
+    bytes differ. ``fresh`` discards any partial file. The file is renamed to ``dest``
+    only when all the bytes the server announced have arrived; urllib returns a short
+    read, not an error, when a connection drops.
+    """
     part = dest.with_name(dest.name + ".partial")
+    source = dest.with_name(dest.name + ".partial.url")
+    same_source = source.exists() and source.read_text().strip() == url
+    if fresh or not same_source:
+        part.unlink(missing_ok=True)
+        source.unlink(missing_ok=True)
+
+    def done() -> Path:
+        part.replace(dest)
+        source.unlink(missing_ok=True)
+        return dest
+
     for attempt in range(1, retries + 1):
         have = part.stat().st_size if part.exists() else 0
         try:
             with _request(url, have) as resp:
-                resumed = have and getattr(resp, "status", 200) == 206
+                resumed = bool(have) and getattr(resp, "status", 200) == 206
+                total = _expected_total(resp, have if resumed else 0)
+                source.write_text(url + "\n")  # only once the server has answered
                 with open(part, "ab" if resumed else "wb") as f:
                     while block := resp.read(chunk):
                         f.write(block)
-            part.replace(dest)
-            return dest
+            got = part.stat().st_size
+            if total is not None and got < total:
+                raise IncompleteDownloadError(f"connection closed after {got:,} of {total:,} bytes")
+            return done()
         except urllib.error.HTTPError as exc:
-            if exc.code == 416 and have:  # already complete
-                part.replace(dest)
-                return dest
+            if exc.code == 416 and have:  # nothing left to send: the partial file is complete
+                return done()
             if exc.code in (403, 404, 410):
                 raise
             err = exc
@@ -299,18 +339,10 @@ def fetch(
     for f in chosen:
         target = dest / f.name.removesuffix(".gz")
         source = "already here"
-        if target.exists() and f.expected_bytes and target.stat().st_size == f.expected_bytes:
-            print(f"  {target.name}: already here")
-        else:
+        if not (target.exists() and f.expected_bytes and target.stat().st_size == f.expected_bytes):
             t0 = time.monotonic()
-            got, source = _fetch_any(order, f, dest)
+            source = _fetch_any(order, f, dest)
             took = time.monotonic() - t0
-            if got.suffix == ".gz":
-                with gzip.open(got, "rb") as src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out)
-                got.unlink()
-            elif got != target:
-                got.replace(target)
         size = target.stat().st_size
         if f.expected_bytes and size != f.expected_bytes:
             log.warning(
@@ -321,7 +353,7 @@ def fetch(
             )
         record["files"][target.name] = {"bytes": size, "sha256": file_sha256(target), "from": source}
         if source == "already here":
-            print(f"  {target.name}: {size / 1e9:.2f} GB")
+            print(f"  {target.name}: already here ({size / 1e9:.2f} GB)")
         else:
             rate = size / 1e6 / max(took, 1e-3)
             print(f"  {target.name}: {size / 1e9:.2f} GB in {took / 60:.1f} min ({rate:.1f} MB/s)")
@@ -336,18 +368,50 @@ def fetch(
     return record
 
 
-def _fetch_any(mirrors: list[str], f: CdsFile, dest: Path) -> tuple[Path, str]:
-    """The file as listed, or its .gz (CDS serves both for most files), from the first mirror that has it."""
+def _finish(got: Path, target: Path) -> None:
+    """Unpack a downloaded .gz into ``target`` (via a temporary file), or move the file there.
+
+    gzip checks the data's CRC and length, so a truncated or damaged copy raises
+    CorruptDownloadError and leaves nothing behind."""
+    if got.suffix != ".gz":
+        if got != target:
+            got.replace(target)
+        return
+    tmp = target.with_name(target.name + ".unpacking")
+    try:
+        with gzip.open(got, "rb") as src, open(tmp, "wb") as out:
+            shutil.copyfileobj(src, out, 1 << 20)
+    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        tmp.unlink(missing_ok=True)
+        raise CorruptDownloadError(f"{got.name} is damaged or incomplete ({exc})") from exc
+    finally:
+        got.unlink(missing_ok=True)
+    tmp.replace(target)
+
+
+def _fetch_any(mirrors: list[str], f: CdsFile, dest: Path) -> str:
+    """Download the file as listed, or its .gz (CDS serves both for most files), from the
+    first mirror that has a good copy, into ``dest``; returns the URL it came from.
+
+    A copy that arrives damaged is downloaded once more from scratch before moving on."""
+    target = dest / f.name.removesuffix(".gz")
     names = [f.name] if f.name.endswith(".gz") else [f.name, f.name + ".gz"]
     errors = []
     for base in mirrors:
         for name in names:
             size = f"{f.expected_bytes / 1e9:.2f} GB" if f.expected_bytes else "size unknown"
-            print(f"  {name}: downloading ({size}) from {base}", flush=True)
-            try:
-                return download(base + name, dest / name), base + name
-            except (urllib.error.URLError, OSError, RuntimeError) as exc:
-                errors.append(f"{base}{name}: {exc}")
+            for fresh in (False, True):
+                again = " again, from the start" if fresh else ""
+                print(f"  {name}: downloading ({size}) from {base}{again}", flush=True)
+                try:
+                    _finish(download(base + name, dest / name, fresh=fresh), target)
+                    return base + name
+                except CorruptDownloadError as exc:
+                    log.warning("%s", exc)
+                    errors.append(f"{base}{name}: {exc}")
+                except (urllib.error.URLError, OSError, RuntimeError) as exc:
+                    errors.append(f"{base}{name}: {exc}")
+                    break
     raise RuntimeError(f"{f.name} not available from any mirror:\n  " + "\n  ".join(errors))
 
 

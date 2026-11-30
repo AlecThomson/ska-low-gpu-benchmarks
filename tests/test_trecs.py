@@ -49,8 +49,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         "/VII/282/sfg.dat.gz": gzip.compress(SFG),
         "/m2/ReadMe": README.encode(),
         "/m2/agn.dat": AGN,
+        # A mirror whose sfg.dat.gz is cut short (served complete as far as HTTP goes).
+        "/bad/ReadMe": README.encode(),
+        "/bad/agn.dat": AGN,
+        "/bad/sfg.dat.gz": gzip.compress(SFG)[:-12],
+        # Sends half of agn.dat on the first request, then closes the connection.
+        "/flaky/agn.dat": AGN,
     }
     requests: list[str] = []
+    flaky_served = False
 
     def do_GET(self):  # noqa: N802
         Handler.requests.append(self.path)
@@ -69,7 +76,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             self.send_response(200)
         self.send_header("Content-Length", str(len(body) - start))
+        if start:
+            self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
         self.end_headers()
+        if self.path.startswith("/flaky/") and not Handler.flaky_served:
+            Handler.flaky_served = True
+            self.wfile.write(body[: len(body) // 2])
+            return
         self.wfile.write(body[start:])
 
     def log_message(self, *args):
@@ -82,6 +95,7 @@ def server():
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     Handler.requests = []
+    Handler.flaky_served = False
     yield f"http://127.0.0.1:{httpd.server_address[1]}/VII/282/"
     httpd.shutdown()
 
@@ -372,3 +386,27 @@ def test_unresolvable_host_is_not_retried(tmp_path, monkeypatch):
     with pytest.raises(trecs.urllib.error.URLError):
         trecs.download("https://nowhere.invalid/x.dat", tmp_path / "x.dat")
     assert len(calls) == 1
+
+
+def test_short_transfer_is_resumed_not_kept(server, tmp_path, no_sleep):
+    url = server.removesuffix("VII/282/") + "flaky/agn.dat"
+    got = trecs.download(url, tmp_path / "agn.dat")
+    assert got.read_bytes() == AGN
+    assert Handler.requests == ["/flaky/agn.dat", "/flaky/agn.dat"]  # the second one resumed
+    assert not list(tmp_path.glob("*.partial*"))
+
+
+def test_partial_from_another_source_is_not_resumed(server, tmp_path, no_sleep):
+    (tmp_path / "agn.dat.partial").write_bytes(b"bytes from some other mirror")
+    got = trecs.download(server + "agn.dat", tmp_path / "agn.dat")
+    assert got.read_bytes() == AGN
+
+
+def test_damaged_gzip_falls_back_to_another_mirror(server, tmp_path, no_sleep):
+    bad = server.removesuffix("VII/282/") + "bad/"
+    record = trecs.fetch(tmp_path, [bad, server], tier=None)
+    assert record["files"]["sfg.dat"]["from"] == server + "sfg.dat.gz"
+    assert (tmp_path / "sfg.dat").read_bytes() == SFG
+    # The damaged copy was tried twice (the second time from scratch), then left behind.
+    assert Handler.requests.count("/bad/sfg.dat.gz") == 2
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ReadMe", "SOURCE.json", "agn.dat", "sfg.dat"]
