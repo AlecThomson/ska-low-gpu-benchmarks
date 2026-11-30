@@ -580,7 +580,8 @@ def cmd_probe(cfg: Config, args) -> int:
             mark = "ok" if val == "yes" else ("--" if not needed else "MISSING")
             print(f"  {key:11s} {mark}")
         print(
-            f"  local (storage.fast) free: {res.get('localdir_free_gb', '?')} GB   "
+            f"  local disk ({res.get('localdir', 'storage.fast')}) free: "
+            f"{res.get('localdir_free_gb') or '?'} GB   "
             f"$MEMDIR free: {res.get('memdir_free_gb', '?')} GB"
         )
         if res.get("repo") == "no":
