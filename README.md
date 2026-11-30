@@ -134,7 +134,8 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
 
    This submits the simulation, then a CPU and a GPU job array that run at the
    same time (CPU tools on CPU nodes, the CPUs their images are built for), then
-   a small job that writes the pass/fail table to `results/S/smoke.md`.
+   a small job that writes the pass/fail table to `results/S/smoke.md`. Follow
+   it with `uv run sksgpu status --tier S --watch` (step 6).
 
    Or run it all in turn in an interactive GPU allocation (the CPU runs are
    skipped if the node's CPU isn't the one the `cpu` images are built for):
@@ -164,10 +165,25 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    job arrays, which wait for it. `--step sim` and `--step arrays` submit them
    separately. Finished runs are skipped, so after a failure, submit again.
 
-6. Collect and report:
+6. Follow it. `status` shows the Slurm jobs (with why any are pending), what
+   each running task is on, how many runs per task and device have passed,
+   failed or are still to run, the latest failures, and a rough time left.
+   `--watch` refreshes it every minute until the jobs are done:
 
    ```bash
-   uv run sksgpu collect --tier M            # copies the results into results/M
+   uv run sksgpu status --tier M --watch
+   ```
+
+   The end of every failed or invalid run's log, without the noise:
+
+   ```bash
+   uv run sksgpu logs --tier M
+   ```
+
+7. Collect and report:
+
+   ```bash
+   uv run sksgpu collect --tier M --bundle   # results, tables, failure logs in results/M (+ a tarball)
    ```
 
    ```bash
