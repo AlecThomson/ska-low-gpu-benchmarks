@@ -338,7 +338,7 @@ class RunContext:
 
 
 def done_run_ids(results_file: Path, repeats: int, stamps: dict[str, str | None] | None = None) -> set[str]:
-    """Run ids already measured successfully ``repeats`` times (for resuming).
+    """Run ids already measured successfully (and not found invalid) ``repeats`` times.
 
     ``stamps`` maps run ids to the current version of their dataset: a result
     counts only if it was measured on that version, so re-simulated data (e.g.
@@ -354,7 +354,8 @@ def done_run_ids(results_file: Path, repeats: int, stamps: dict[str, str | None]
                 rid = r.get("run_id")
                 if rid in stamps and r.get("dataset_stamp") != stamps[rid]:
                     continue
-                if r.get("status") == "ok" and not r.get("warmup"):
+                # Invalid results (wrong answer) are run again, like failures.
+                if r.get("status") == "ok" and not r.get("warmup") and r.get("valid") is not False:
                     counts[rid] = counts.get(rid, 0) + 1
     return {k for k, v in counts.items() if v >= repeats}
 

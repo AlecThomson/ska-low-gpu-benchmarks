@@ -93,12 +93,16 @@ def run_sdp_func(uvw, freq, vis, wgt, npix, pix_rad, eps, threads, repeats) -> d
     from ska_sdp_func.grid_data import GridderUvwEsFft
 
     out = {}
+    # ska-sdp-func needs every buffer in one precision, the visibilities' (here
+    # single: complex64 visibilities, float32 weights and image, so float32 uvw).
+    real = np.float32 if np.asarray(vis).dtype == np.complex64 else np.float64
+    uvw, freq, wgt = (np.asarray(a, dtype=real) for a in (uvw, freq, wgt))
     t = time.perf_counter()
     d_uvw = cp.asarray(uvw)
     d_freq = cp.asarray(freq)
     d_vis = cp.asarray(vis)
     d_wgt = cp.asarray(wgt)
-    d_dirty = cp.zeros((npix, npix), dtype=cp.float32)
+    d_dirty = cp.zeros((npix, npix), dtype=real)
     cp.cuda.runtime.deviceSynchronize()
     out["h2d_s"] = time.perf_counter() - t
     # ska-sdp-func finds the w range itself (GridderUvwEsFft at the pinned commit).

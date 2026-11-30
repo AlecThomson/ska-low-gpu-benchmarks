@@ -37,7 +37,10 @@ def test_writers_roundtrip(tmp_path):
     comp = next(iter(srcs.values()))[0]
     assert {"ra", "dec", "comp_type", "flux_type"} <= set(comp)
     bbs = paths["bbs"].read_text().splitlines()
-    assert bbs[0].startswith("format =") and len(bbs) == 51
+    assert bbs[0].startswith("format =") and len(bbs) == 52
+    # One patch for every component, so DDECal solves one direction (DI calibration).
+    assert ", Patch," in bbs[0] and bbs[1].startswith(", , all,")
+    assert all(line.split(", ")[2] == "all" for line in bbs[2:])
 
 
 def test_bbs_curvature_conversion(tmp_path):
@@ -45,7 +48,7 @@ def test_bbs_curvature_conversion(tmp_path):
     sky = synthetic(1, 0.0, -27.0, 1.0, seed=5)
     sky.curvature[:] = 0.3
     sky.alpha[:] = -0.7
-    line = write_bbs(sky, tmp_path / "m.skymodel").read_text().splitlines()[1]
+    line = write_bbs(sky, tmp_path / "m.skymodel").read_text().splitlines()[2]
     si = line.split("[")[1].split("]")[0]
     c1, c2 = (float(x) for x in si.split(","))
     nu = 150e6
