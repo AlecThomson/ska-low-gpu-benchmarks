@@ -14,9 +14,20 @@
 set -euo pipefail
 trap 'echo "pull.sh: line $LINENO: \"$BASH_COMMAND\" failed (exit $?)" >&2' ERR
 HERE=$(cd "$(dirname "$0")" && pwd)
-ENV_FILE=${SKSGPU_ENV_FILE:-$HERE/../.env}
+# The same .env as sksgpu: $SKSGPU_ENV_FILE, else the $SKSGPU_SITE directory's,
+# else the repository's.
+if [[ -n "${SKSGPU_ENV_FILE:-}" ]]; then
+  ENV_FILE=$SKSGPU_ENV_FILE
+elif [[ -n "${SKSGPU_SITE:-}" && -d "${SKSGPU_SITE}" ]]; then
+  ENV_FILE=$SKSGPU_SITE/.env
+else
+  ENV_FILE=$HERE/../.env
+fi
 # shellcheck disable=SC1090 # the user's settings
 if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
+# A pull folder from the user's environment would be prepended to our
+# (absolute) output paths.
+unset APPTAINER_PULLFOLDER SINGULARITY_PULLFOLDER
 if ! command -v apptainer >/dev/null && type module >/dev/null 2>&1; then
   module load "${SKSGPU_MODULES:-apptainer}"
 fi
@@ -27,6 +38,7 @@ TARGETS=${1:-"cpu gpu"}
 shift || true
 IMAGES=${*:-"oskar astron hyperdrive python"}
 mkdir -p "$SIF_DIR"
+echo "images -> $SIF_DIR (settings from ${ENV_FILE})"
 # Layers are cached here, so pulling a new build only downloads what changed.
 export APPTAINER_CACHEDIR=${APPTAINER_CACHEDIR:-${SKSGPU_DATA:-$HOME}/sksgpu/apptainer-cache}
 # Converting to SIF needs scratch space; the node-local disk if there is one.
