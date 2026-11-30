@@ -103,11 +103,11 @@ def test_readme_parsing():
 
 
 def test_fetch_downloads_checks_and_records(server, tmp_path, no_sleep):
-    listing = trecs.fetch(tmp_path, server, list_only=True)
+    listing = trecs.fetch(tmp_path, server, list_only=True, tier=None)
     assert listing["chosen"] == ["agn.dat", "sfg.dat"] and not (tmp_path / "agn.dat").exists()
     # A partial agn.dat is resumed with a Range request.
     (tmp_path / "agn.dat.partial").write_bytes(AGN[:10])
-    record = trecs.fetch(tmp_path, server)
+    record = trecs.fetch(tmp_path, server, tier=None)
     assert (tmp_path / "agn.dat").read_bytes() == AGN
     assert (tmp_path / "sfg.dat").read_bytes() == SFG  # fetched as .gz, unpacked
     assert not (tmp_path / "sfg.dat.gz").exists() and not (tmp_path / "agn.dat.partial").exists()
@@ -116,7 +116,7 @@ def test_fetch_downloads_checks_and_records(server, tmp_path, no_sleep):
     assert source["files"]["agn.dat"]["bytes"] == 63 and len(source["files"]["agn.dat"]["sha256"]) == 64
     # Already complete: not downloaded again.
     Handler.requests = []
-    trecs.fetch(tmp_path, server, ["agn.dat"])
+    trecs.fetch(tmp_path, server, ["agn.dat"], tier=None)
     assert Handler.requests == ["/VII/282/ReadMe"]
 
 
@@ -227,13 +227,13 @@ def test_fetch_falls_back_across_mirrors(server, tmp_path, no_sleep):
     down, m2, cds = root + "down/", root + "m2/", server
     # The first mirror is down; the second has the ReadMe and agn.dat but not
     # sfg.dat, which comes from the third.
-    record = trecs.fetch(tmp_path, [down, m2, cds])
+    record = trecs.fetch(tmp_path, [down, m2, cds], tier=None)
     assert record["url"] == m2
     assert record["files"]["agn.dat"]["from"] == m2 + "agn.dat"
     assert record["files"]["sfg.dat"]["from"] == cds + "sfg.dat.gz"
     assert (tmp_path / "sfg.dat").read_bytes() == SFG
     with pytest.raises(RuntimeError, match="no mirror served"):
-        trecs.fetch(tmp_path / "x", [down])
+        trecs.fetch(tmp_path / "x", [down], tier=None)
 
 
 def test_fetch_from_a_local_copy(tmp_path, no_sleep):
@@ -242,7 +242,7 @@ def test_fetch_from_a_local_copy(tmp_path, no_sleep):
     (copy / "ReadMe").write_text(README)
     (copy / "agn.dat").write_bytes(AGN)
     (copy / "sfg.dat.gz").write_bytes(gzip.compress(SFG))
-    record = trecs.fetch(tmp_path / "out", [str(copy)])
+    record = trecs.fetch(tmp_path / "out", [str(copy)], tier=None)
     assert record["url"].startswith("file://")
     assert (tmp_path / "out" / "agn.dat").read_bytes() == AGN
     assert (tmp_path / "out" / "sfg.dat").read_bytes() == SFG
@@ -252,9 +252,108 @@ def test_cli_mirror_order(cfg, tmp_path, monkeypatch):
     from sksgpu import cli
 
     seen = {}
-    monkeypatch.setattr(trecs, "fetch", lambda dest, mirrors, files, list_only: seen.update(mirrors=mirrors))
+    monkeypatch.setattr(
+        trecs, "fetch", lambda dest, mirrors, files, list_only, **kw: seen.update(mirrors=mirrors)
+    )
     monkeypatch.setenv("SKSGPU_TRECS_URL", "https://env.example/a/ https://env.example/b/")
     args = cli.build_parser().parse_args(["trecs", "fetch", "--dest", str(tmp_path), "--url", "/local/copy"])
     assert cli.cmd_trecs(cfg, args) == 0
     assert seen["mirrors"][:3] == ["/local/copy", "https://env.example/a/", "https://env.example/b/"]
     assert seen["mirrors"][3:] == cfg.skymodel["trecs"]["mirrors"]
+
+
+# A CDS-style release with tiers: one byte-by-byte description per pattern,
+# fluxes in mJy, xcoord/ycoord, Size and (for SFGs) ellipticities.
+TIER_README = """\
+File Summary:
+--------------------------------------------------------------------------------
+ FileName       Lrecl  Records   Explanations
+--------------------------------------------------------------------------------
+ReadMe             80        .   This file
+agnsdeep.dat       50        2   AGN deep catalog
+agnswide.dat       50        4   AGN wide catalog
+sfgswide1.dat      60        4   SFG wide catalog
+sfgswide2.dat      60        2   SFG wide catalog
+fits/*              .        .   fits version of the catalogs
+--------------------------------------------------------------------------------
+
+Byte-by-byte Description of file: agns*.dat
+--------------------------------------------------------------------------------
+   Bytes Format Units   Label     Explanations
+--------------------------------------------------------------------------------
+   1- 10  E10.4 mJy     I150      Flux density at 150 MHz
+  11- 20  E10.4 mJy     I1400     Flux density at 1.4 GHz
+  21- 30  F10.5 deg     xcoord    x offset
+  31- 40  F10.5 deg     ycoord    y offset
+  41- 50  F10.3 arcsec  Size      Size
+--------------------------------------------------------------------------------
+
+Byte-by-byte Description of file: sfgswide*.dat
+--------------------------------------------------------------------------------
+   Bytes Format Units   Label     Explanations
+--------------------------------------------------------------------------------
+   1- 10  E10.4 mJy     I150      Flux density at 150 MHz
+  11- 20  E10.4 mJy     I1400     Flux density at 1.4 GHz
+  21- 30  F10.5 deg     xcoord    x offset
+  31- 40  F10.5 deg     ycoord    y offset
+  41- 50  F10.3 arcsec  Size      Size
+  51- 55  F5.2  ---     e1        ellipticity 1
+  56- 60  F5.2  ---     e2        ellipticity 2
+--------------------------------------------------------------------------------
+"""
+
+
+def _row(i150, i1400, x, y, size, e=None):
+    line = f"{i150:10.4e}{i1400:10.4e}{x:10.5f}{y:10.5f}{size:10.3f}"
+    if e is not None:
+        line += f"{e[0]:5.2f}{e[1]:5.2f}"
+    return line.rstrip() + "\n"  # CDS files may have trailing blanks trimmed
+
+
+def test_tiers_layout_and_prepare(tmp_path):
+    from astropy.table import Table
+
+    assert trecs.readme_columns(TIER_README, "sfgswide2.dat")[-2:] == ["e1", "e2"]
+    assert trecs.readme_layout(TIER_README, "agnswide.dat")[0] == ("I150", 1, 10)
+    files = trecs.parse_file_summary(TIER_README)
+    assert [f.name for f in trecs.choose_files(files, None, "wide")] == [
+        "agnswide.dat",
+        "sfgswide1.dat",
+        "sfgswide2.dat",
+    ]
+    assert [f.name for f in trecs.choose_files(files, None, "deep")] == ["agnsdeep.dat"]
+    with pytest.raises(ValueError, match="medium"):
+        trecs.choose_files(files, None, "medium")
+    (tmp_path / "ReadMe").write_text(TIER_README)
+    (tmp_path / "agnsdeep.dat").write_text(_row(9.0, 1.0, 0, 0, 1) * 2)
+    (tmp_path / "agnswide.dat").write_text(
+        _row(5.0, 1.0, 0.1, 0.2, 3.0)
+        + _row(0.01, 0.002, 0.3, 0.4, 1.0)
+        + _row(0.5, 0.1, -0.1, 0.0, 2.0)
+        + "\n"
+    )
+    (tmp_path / "sfgswide1.dat").write_text(
+        _row(2.0, 0.5, 0.0, 0.1, 4.0, (0.2, 0.0))
+        + _row(0.05, 0.01, 0, 0, 1.0, (0, 0))
+        + _row(0.2, 0.05, 1, 1, 1.0, (0, 0.5))
+    )
+    (tmp_path / "sfgswide2.dat").write_text(_row(1.0, 0.2, -1.0, -1.0, 2.0, (0.0, 0.0)))
+    out = trecs.prepare(tmp_path, "wide", min_flux_mjy=0.1)
+    t = Table.read(out)
+    # Only the wide tier, only sources >= 0.1 mJy at 150 MHz (the blank line is skipped).
+    assert len(t) == 5 and set(t["pop"]) == {"agn", "sfg"} and np.all(t["I150"] >= 0.1)
+    meta = json.loads((tmp_path / "prepared_wide.json").read_text())
+    assert meta["rows"] == {"agnswide.dat": 2, "sfgswide1.dat": 2, "sfgswide2.dat": 1}
+    # The loader reads the prepared file; the deep tier is never mixed in.
+    sky, side, lmeta = trecs.load({"dir": str(tmp_path), "tier": "wide"})
+    assert (
+        len(sky) == 5
+        and lmeta["trecs_tier"] == "wide"
+        and list(lmeta["trecs_files"]) == ["prepared_wide.fits"]
+    )
+    assert np.allclose(sorted(sky.flux_jy * 1e3), sorted([5.0, 0.5, 2.0, 0.2, 1.0]))
+    # Ellipticity |e| = 0.2 -> b/a = 0.8/1.2; |e| = 0.5 at e2 > 0 -> PA 45 deg.
+    i = int(np.argmin(np.abs(sky.flux_jy - 2.0e-3)))
+    assert sky.major_arcsec[i] == pytest.approx(4.0) and sky.minor_arcsec[i] == pytest.approx(4.0 * 0.8 / 1.2)
+    j = int(np.argmin(np.abs(sky.flux_jy - 0.2e-3)))
+    assert sky.pa_deg[j] == pytest.approx(45.0) and sky.minor_arcsec[j] == pytest.approx(1.0 / 3.0)

@@ -285,7 +285,17 @@ def cmd_trecs(cfg: Config, args) -> int:
     # --url and $SKSGPU_TRECS_URL first, then trecs.mirrors (default: the CDS and its mirrors).
     env_url = os.environ.get("SKSGPU_TRECS_URL", "")
     mirrors = [*(args.url or []), *env_url.split(), *(tcfg.get("mirrors") or trecs.MIRRORS)]
-    trecs.fetch(dest, mirrors, args.files, list_only=args.list)
+    if args.action == "prepare":
+        trecs.prepare(dest, args.tier or tcfg.get("tier") or "wide", None, tcfg.get("min_flux_mjy"))
+        return 0
+    trecs.fetch(
+        dest,
+        mirrors,
+        args.files,
+        list_only=args.list,
+        tier=args.tier or tcfg.get("tier") or "wide",
+        min_flux_mjy=tcfg.get("min_flux_mjy"),
+    )
     return 0
 
 
@@ -733,7 +743,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser(
         "trecs", help="download the public T-RECS catalogues (CDS); run on a node with internet"
     )
-    sp.add_argument("action", choices=["fetch"])
+    sp.add_argument(
+        "action",
+        choices=["fetch", "prepare"],
+        help="fetch: download a tier (then prepare it); prepare: compact the downloaded tier again",
+    )
+    sp.add_argument("--tier", choices=["deep", "medium", "wide"], help="default: trecs.tier (wide)")
     sp.add_argument("--dest", help="directory (default: skymodel trecs.dir)")
     sp.add_argument(
         "--files", nargs="+", help="file names or glob patterns (default: the AGN and SFG catalogues)"
