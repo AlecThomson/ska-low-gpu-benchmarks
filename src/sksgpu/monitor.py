@@ -171,59 +171,91 @@ def runs_left(specs, latest: dict[str, dict]) -> list:
     return [s for s in specs if verdict(latest.get(s.run_id)) in ("to run", "failed", "invalid")]
 
 
+# What makes runs of one kind take alike: the most specific first.
+_SIZE_KEYS = ("beam", "n_src", "dataset", "image_size")
+
+
+def _kinds(task, tool, device, params: dict) -> list[tuple]:
+    sizes = tuple(params.get(k) for k in _SIZE_KEYS)
+    return [
+        (task, tool, device, sizes),
+        (task, tool, device, params.get("beam")),
+        (task, tool, device),
+        (task, device),
+        (),
+    ]
+
+
 def time_left_s(
-    specs, latest: dict[str, dict], workers: int, history: list[dict] | None = None
-) -> float | None:
-    """Rough: for each run left, a median wall time of passed runs, over the array tasks
-    working. The first that has any: the same task, tool and device now; the same in
-    ``history`` (every record, e.g. before a settings change gave the runs new ids);
-    the same task and device now, then in history; all passed runs now, then in history.
+    specs,
+    latest: dict[str, dict],
+    workers: int,
+    history: list[dict] | None = None,
+    executions: int = 1,
+    running: dict[str, float] | None = None,
+) -> tuple[float, int] | None:
+    """Rough time left, over the array tasks working, and how many running runs have
+    gone past their estimate.
+
+    Each run left takes ``executions`` (warm-ups + repeats) times the median wall time
+    of one execution of the most alike runs that passed: the same run id, then the same
+    task, tool, device, beam, source count, dataset and image size, then fewer of those
+    (see ``_kinds``); for each, current results first, then ``history`` (every record of
+    the tier, e.g. from before a settings change gave the runs new ids). ``running``
+    (run id -> seconds since it started) takes off the time already spent.
     None when there's nothing to go on."""
 
     def medians(records) -> dict:
         walls: dict = defaultdict(list)
         for r in records:
-            if r.get("status") == "ok" and r.get("wall_s") is not None and not r.get("warmup"):
+            if r.get("status") == "ok" and r.get("wall_s") is not None:
                 w = float(r["wall_s"])
-                walls[(r.get("task"), r.get("tool"), r.get("device"))].append(w)
-                walls[(r.get("task"), r.get("device"))].append(w)
-                walls[()].append(w)
+                walls[r.get("run_id")].append(w)
+                for k in _kinds(r.get("task"), r.get("tool"), r.get("device"), r.get("params") or {}):
+                    walls[k].append(w)
         return {k: statistics.median(v) for k, v in walls.items()}
 
     left = runs_left(specs, latest)
     if not left:
-        return 0.0
+        return 0.0, 0
     now, past = medians(latest.values()), medians(history or [])
-    total = 0.0
+    running = running or {}
+    total, over = 0.0, 0
     for s in left:
-        keys = [(s.task, getattr(s, "tool", None), s.device), (s.task, s.device), ()]
-        guess = next((m[k] for k in keys for m in (now, past) if k in m), None)
-        if guess is None:
+        keys = [s.run_id, *_kinds(s.task, getattr(s, "tool", None), s.device, getattr(s, "params", {}) or {})]
+        one = next((m[k] for k in keys for m in (now, past) if k in m), None)
+        if one is None:
             return None
-        total += guess
-    return total / max(1, workers)
+        guess = one * max(1, executions)
+        spent = running.get(s.run_id, 0.0)
+        over += spent > guess
+        total += max(guess - spent, 0.0)
+    return total / max(1, workers), over
 
 
 STARTING = re.compile(
-    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ INFO sksgpu\.runner: \S+ \S+(?: \d+)? starting (.+)$"
+    r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),\d+ INFO sksgpu\.runner: (\S+) \S+(?: \d+)? starting (.+)$"
 )
 
 
-def now_running(jobs_dir: Path, job_id: str, task: str) -> tuple[str, float] | None:
-    """The run an array task (or job) is on, and seconds since it started, from its log."""
+def now_running(jobs_dir: Path, job_id: str, task: str) -> tuple[str, float, str] | None:
+    """The run an array task (or job) is on, seconds since its first execution (warm-up
+    or repeat) started, and its run id, from the task's log."""
     pattern = f"*-{job_id}_{task}.out" if task else f"*-{job_id}.out"
     logs = sorted(jobs_dir.glob(pattern))
     if not logs:
         return None
-    last = None
+    last, first = None, None
     for line in logs[-1].read_text(errors="replace").splitlines():
         m = STARTING.match(line)
         if m:
+            if last is None or m.group(2) != last.group(2):
+                first = m  # a new run's first execution
             last = m
     if not last:
         return None
-    started = datetime.strptime(last.group(1), "%Y-%m-%d %H:%M:%S")
-    return last.group(2).strip(), (datetime.now() - started).total_seconds()
+    started = datetime.strptime(first.group(1), "%Y-%m-%d %H:%M:%S")
+    return last.group(3).strip(), (datetime.now() - started).total_seconds(), last.group(2)
 
 
 # ---------------------------------------------------------------------------

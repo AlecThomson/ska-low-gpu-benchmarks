@@ -859,7 +859,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
     jobs = [{"id": i, "name": "", "array": None} for i in job_ids] if job_ids else sub.get("jobs") or []
     acct, reasons = slurm_jobs([str(j["id"]) for j in jobs])
     out = [f"tier {tier}  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]
-    active, workers, running_lines, sim_pending = False, 0, [], False
+    active, workers, running_lines, sim_pending, running = False, 0, [], False, {}
     if jobs:
         when = f" (submitted {sub['time'][:16].replace('T', ' ')} UTC)" if sub and not job_ids else ""
         out.append(f"\nSlurm jobs{when}:")
@@ -876,6 +876,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
                     workers += 1 if r["task"] else 0  # array tasks run the benchmarks
                     now = now_running(jobs_dir, jid, r["task"])
                     if now:
+                        running[now[2]] = now[1]
                         running_lines.append(
                             f"  {name}{'_' + r['task'] if r['task'] else ''}: {now[0]}"
                             f"  ({fmt_duration(now[1])})"
@@ -908,20 +909,30 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
                 first = (errs or tail or [""])[-1].strip()[:100]
             else:
                 v = r.get("validation") or {}
+                resid = (v.get("data_residual") or {}).get("all")
                 first = f"amp err {v.get('amp_err_median')}, phase err {v.get('phase_err_median_deg')}"
+                first += f", data residual {resid}" if resid is not None else ""
             out.append(f"  {r['run_id']}  {label(r)}  exit={r.get('exit_code')}  {first}")
     # Workers: the array tasks running, or, before any start, those submitted.
     planned = sum(int(j.get("array") or 0) for j in jobs)
     n_workers = workers or planned or 1
-    left = time_left_s(specs, latest, n_workers, records) if active else None
-    if left is not None:
+    if active:
+        # The smoke test runs each run once; other tiers add warm-ups and repeats.
+        sizes = cfg.sizes
+        execs = 1 if tier == "S" else int(sizes.get("repeats", 3)) + int(sizes.get("warmup", 1))
+        est = time_left_s(specs, latest, n_workers, records, execs, running)
         n_left = len(runs_left(specs, latest))
         how = f"{workers} tasks running" if workers else f"{n_workers} tasks once they start"
         after = ", after the simulation" if sim_pending else ""
-        out.append(
-            f"\nrough time left: {fmt_duration(left)} for {n_left} runs{after} "
-            f"({how}; median times of earlier runs of each tool)"
-        )
+        if est is None:
+            out.append(f"\ntime left: no estimate yet for {n_left} runs (no run of some kinds has finished)")
+        else:
+            left, over = est
+            late = f"; {over} running past their estimate" if over else ""
+            out.append(
+                f"\nrough time left: {fmt_duration(left)} for {n_left} runs{after} "
+                f"({how}; from earlier runs of the same kind{late})"
+            )
     return "\n".join(out) + "\n", active
 
 
