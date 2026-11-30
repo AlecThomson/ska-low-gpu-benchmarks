@@ -101,10 +101,8 @@ def run_sdp_func(uvw, freq, vis, wgt, npix, pix_rad, eps, threads, repeats) -> d
     d_dirty = cp.zeros((npix, npix), dtype=cp.float32)
     cp.cuda.runtime.deviceSynchronize()
     out["h2d_s"] = time.perf_counter() - t
-    w = np.abs(uvw[:, 2]) * freq.max() / 299_792_458.0
-    gridder = GridderUvwEsFft(
-        d_uvw, d_freq, d_vis, d_wgt, d_dirty, pix_rad, pix_rad, eps, float(w.min()), float(w.max()), True
-    )
+    # ska-sdp-func finds the w range itself (GridderUvwEsFft at the pinned commit).
+    gridder = GridderUvwEsFft(d_uvw, d_freq, d_vis, d_wgt, d_dirty, pix_rad, pix_rad, eps, True)
 
     def grid():
         d_dirty.fill(0)

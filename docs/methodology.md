@@ -84,6 +84,21 @@ timesteps follow from them.
   Runs that fail are left out of the tables, fits and projections, and are
   listed in the report.
 
+## Beam models and substations
+
+- **`eep-sph` runs only on arrays without substations** (`aa2`, `smoke_nosub`).
+  The FEKO model has a separate pattern for each of a full station's 256
+  elements. A substation holds a subset of them, and nothing in the Measurement
+  Set says which: hyperbeam refuses such a station, and EveryBeam would number
+  its elements 0..n-1 and use the wrong patterns. The substation axes are
+  measured with the `analytic` and `eep-grid` beams, which are the same for
+  every element.
+- **A-terms use the `analytic` beam only.** WSClean 3.8 can only select
+  EveryBeam's default element model for an OSKAR telescope, which is
+  `oskar_dipole_cos`.
+- **Same beam cadence.** DP3 evaluates the beam every `beam_cadence.time_interval_s`
+  (`beam_interval`), as hyperdrive does once per timeblock.
+
 ## Optimised beam evaluation in hyperbeam
 
 Optimisations to hyperbeam's beam evaluation are developed on separate

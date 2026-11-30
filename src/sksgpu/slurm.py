@@ -150,17 +150,30 @@ def tier_qos(cfg, tier: str, device: str) -> str | None:
 
 
 def array_job(
-    cfg, tier: str, device: str, log_dir: Path, tasks: list[str] | None = None, sksgpu: str | None = None
+    cfg,
+    tier: str,
+    device: str,
+    log_dir: Path,
+    tasks: list[str] | None = None,
+    sksgpu: str | None = None,
+    repeats: int | None = None,
+    warmup: int | None = None,
+    shards: int | None = None,
 ) -> Job:
+    """A job array running a tier's runs for one device, split into shards.
+    ``repeats``/``warmup`` override sizes.yaml (the smoke test runs each once)."""
     sksgpu = sksgpu or sksgpu_command()
-    shards = int(cfg.cluster.get("shards", 8))
-    task_args = "".join(f" --task {shlex.quote(t)}" for t in tasks or [])
+    shards = int(shards or cfg.cluster.get("shards", 8))
+    extra = "".join(f" --task {shlex.quote(t)}" for t in tasks or [])
+    if repeats is not None:
+        extra += f" --repeats {int(repeats)}"
+    if warmup is not None:
+        extra += f" --warmup {int(warmup)}"
     return Job(
         name=f"sksgpu-{tier}-{device}",
         device=device,
         command=(
-            f"{sksgpu} run --tier {tier} --device {device} "
-            f"--shard ${{SLURM_ARRAY_TASK_ID}}/{shards}{task_args}"
+            f"{sksgpu} run --tier {tier} --device {device} --shard ${{SLURM_ARRAY_TASK_ID}}/{shards}{extra}"
         ),
         log=str(log_dir / "%x-%A_%a.out"),
         qos=tier_qos(cfg, tier, device) or "",

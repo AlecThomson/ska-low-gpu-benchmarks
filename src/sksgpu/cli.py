@@ -15,6 +15,7 @@ Typical flow on a Slurm cluster with CPU and GPU nodes::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -353,12 +354,16 @@ def cmd_sim(cfg: Config, args) -> int:
         dry_run=args.dry_run,
     )
     failures = 0
+    corruption = tier_corruption(cfg, args.tier)
     for name, ds in sorted(plan.datasets.items()):
         ms = dataset_path(cfg, name)
         done = ms.with_suffix(".done")
         if done.exists() and not args.force:
-            log.info("dataset %s exists", name)
-            continue
+            recorded = (json.loads(done.read_text() or "{}").get("corruption") or {}).get("noise_rms_jy")
+            if recorded is None or float(recorded) == float(corruption.get("noise_rms_jy", 0.0)):
+                log.info("dataset %s exists", name)
+                continue
+            log.info("dataset %s: corruption settings changed; simulating it again", name)
         ms.parent.mkdir(parents=True, exist_ok=True)
         if ms.exists():
             shutil.rmtree(ms)
@@ -407,10 +412,15 @@ def cmd_sim(cfg: Config, args) -> int:
             log.error("MS check failed for %s: %s", name, rep["problems"])
             failures += 1
             continue
-        info = corrupt_ms(ms, cfg.observation.get("corruption") or {}, ms.with_suffix(".gains.npz"))
+        info = corrupt_ms(ms, corruption, ms.with_suffix(".gains.npz"))
         log.info("corrupted %s: %s", name, info)
         done.write_text(json.dumps({"dataset": ds.params(), "check": rep, "corruption": info}, default=str))
     return 1 if failures else 0
+
+
+def tier_corruption(cfg: Config, tier: str) -> dict:
+    """observation.yaml's corruption, with the tier's own overrides (e.g. no noise for S)."""
+    return {**(cfg.observation.get("corruption") or {}), **(cfg.tier(tier).get("corruption") or {})}
 
 
 def cmd_check_ms(cfg: Config, args) -> int:
@@ -524,7 +534,7 @@ def cmd_submit(cfg: Config, args) -> int:
     if problems and not args.dry_run:
         print("\n".join(problems))
         return 1
-    tier = args.tier
+    tier = "S" if args.step == "smoke" else args.tier
     jobs_dir = results_dir(cfg, tier) / "jobs"
     code_dir, env_setup = None, ""
     if slurm.needs_mirror(cfg):
@@ -541,11 +551,46 @@ def cmd_submit(cfg: Config, args) -> int:
     dependency = f"afterok:{args.after}" if args.after else None
     for step in steps:
         if step == "smoke":
-            job = slurm.single_job(cfg, "smoke", "gpu", f"{exe} smoke{sky}", jobs_dir, tier="S")
-            script = slurm.write_script(
-                jobs_dir / "sksgpu-smoke.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
+            # The real tiers' path, small: simulate, then CPU and GPU arrays at once
+            # (CPU tools on CPU nodes, the targets their images are built for), then
+            # one small job that prints the pass/fail table whatever happened.
+            cmd = " && ".join([f"{exe} arrays --tier S", f"{exe} sky --tier S{sky}", f"{exe} sim --tier S"])
+            job = slurm.single_job(cfg, "sim", "gpu", cmd, jobs_dir, tier="S")
+            job.dependency = dependency
+            sim_id = slurm.sbatch(
+                slurm.write_script(
+                    jobs_dir / "sksgpu-sim-S.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
+                ),
+                args.dry_run,
             )
-            slurm.sbatch(script, args.dry_run)
+            after_sim = f"afterok:{sim_id or '<sim job id>'}"
+            array_ids = []
+            for dev in devices:
+                job = slurm.array_job(
+                    cfg,
+                    "S",
+                    dev,
+                    jobs_dir,
+                    tasks=args.task,
+                    sksgpu=exe,
+                    repeats=1,
+                    warmup=0,
+                    shards=int(cfg.cluster.get("shards_small", 4)),
+                )
+                job.dependency = after_sim
+                script = slurm.write_script(
+                    jobs_dir / f"sksgpu-S-{dev}.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
+                )
+                array_ids.append(slurm.sbatch(script, args.dry_run) or f"<{dev} array id>")
+            job = slurm.single_job(cfg, "summary", "cpu", f"{exe} smoke --summary", jobs_dir, tier="S")
+            job.dependency = "afterany:" + ":".join(array_ids)
+            slurm.sbatch(
+                slurm.write_script(
+                    jobs_dir / "sksgpu-smoke-summary.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
+                ),
+                args.dry_run,
+            )
+            print(f"the pass/fail table: {results_dir(cfg, 'S') / 'smoke.md'} (and the summary job's log)")
         elif step == "sim":
             # Telescope and sky models are cheap and idempotent, so the job builds them too.
             cmd = " && ".join(
@@ -653,10 +698,61 @@ def cmd_report(cfg: Config, args) -> int:
     return 0
 
 
-def cmd_smoke(cfg: Config, args) -> int:
-    """Tiny end-to-end run of everything on tier S, with a pass/fail matrix."""
-    from .analysis.aggregate import load_records
+def cpu_target_mismatch(cfg: Config) -> str | None:
+    """Why this node can't run the cpu images, or None. They're built for one CPU
+    (e.g. -march=znver3, AMD Zen 3) and die with SIGILL on another vendor's CPU."""
+    from .runner import build_info
 
+    march = str((build_info(cfg.tools, "astron", "cpu") or {}).get("march", ""))
+    try:
+        cpuinfo = Path("/proc/cpuinfo").read_text().splitlines()
+    except OSError:
+        return None
+    vendor = next((ln.split(":", 1)[1].strip() for ln in cpuinfo if ln.startswith("vendor_id")), "")
+    amd = march.startswith("znver")
+    intel = bool(march) and not amd and not march.startswith("x86-64")
+    if (amd and vendor == "GenuineIntel") or (intel and vendor == "AuthenticAMD"):
+        return f"the cpu images are built for -march={march}, and this node's CPU is {vendor}"
+    return None
+
+
+def smoke_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
+    """The pass/fail table of the latest result of every run in the tier's current plan
+    (older records, and runs no longer in the plan, are left out). Returns (text, bad)."""
+    from .analysis.aggregate import load_records
+    from .planner import build_plan
+
+    wanted = {s.run_id for s in build_plan(cfg, tier).specs}
+    latest: dict[str, dict] = {}
+    for r in sorted(load_records(results_dir(cfg, tier)), key=lambda r: r.get("timestamp", "")):
+        if r.get("run_id") in wanted and not r.get("warmup"):
+            latest[r["run_id"]] = r
+    rows = sorted(latest.values(), key=lambda r: (r["task"], r["tool"], r["device"]))
+    lines = [f"  {'task':16s} {'tool':22s} {'dev':4s} {'status':7s} {'valid':6s} wall_s  params"]
+    bad = 0
+    for r in rows:
+        valid = r.get("valid")
+        bad += not (r["status"] == "ok" and valid is not False)
+        p = r["params"]
+        short = ",".join(f"{k}={p[k]}" for k in ("array", "n_src", "beam", "image_size") if k in p)
+        lines.append(
+            f"  {r['task']:16s} {r['tool']:22s} {r['device']:4s} {r['status']:7s} "
+            f"{str(valid):6s} {r['wall_s']:6.1f}  {short}"
+        )
+    missing = len(wanted) - len(rows)
+    lines.append(
+        f"\n{len(rows)} runs, {bad} failed or invalid"
+        + (f", {missing} not run" if missing else "")
+        + f". Logs: {results_dir(cfg, tier) / 'logs'}"
+    )
+    return "\n".join(lines), bad + missing
+
+
+def cmd_smoke(cfg: Config, args) -> int:
+    """Tiny end-to-end run of everything on tier S, with a pass/fail matrix.
+
+    Run in an interactive allocation this does everything in turn; `submit --step
+    smoke` runs the same as job arrays and calls `smoke --summary` for the table."""
     tier = "S"
     steps = []
 
@@ -669,43 +765,37 @@ def cmd_smoke(cfg: Config, args) -> int:
         steps.append((name, rc))
         return rc
 
-    src = sky_source(cfg, args)
-    pre = argparse.Namespace(tier=tier, device=args.device, sky=src, submit=False)
-    step("preflight", lambda: cmd_preflight(cfg, pre))
-    if not args.skip_sim:
-        step("arrays", lambda: cmd_arrays(cfg, argparse.Namespace(tier=tier, variant=None)))
-        step("sky", lambda: cmd_sky(cfg, argparse.Namespace(tier=tier, sky=src)))
-        no_gpu = args.device == "cpu"
-        step(
-            "sim",
-            lambda: cmd_sim(
-                cfg, argparse.Namespace(tier=tier, task=None, dry_run=False, force=args.force, cpu=no_gpu)
-            ),
-        )
-    step("run", lambda: (run_plan(cfg, tier, device=args.device, repeats=1, warmup=0), 0)[1])
-    recs = load_records(results_dir(cfg, tier))
+    if not getattr(args, "summary", False):
+        device = args.device
+        why = cpu_target_mismatch(cfg) if device in (None, "all", "cpu") else None
+        if why:
+            print(
+                f"warning: skipping the CPU runs here: {why}. "
+                "`sksgpu submit --step smoke` runs them on CPU nodes."
+            )
+            device = "gpu"
+        src = sky_source(cfg, args)
+        pre = argparse.Namespace(tier=tier, device=device, sky=src, submit=False)
+        step("preflight", lambda: cmd_preflight(cfg, pre))
+        if not args.skip_sim:
+            step("arrays", lambda: cmd_arrays(cfg, argparse.Namespace(tier=tier, variant=None)))
+            step("sky", lambda: cmd_sky(cfg, argparse.Namespace(tier=tier, sky=src)))
+            no_gpu = device == "cpu"
+            step(
+                "sim",
+                lambda: cmd_sim(
+                    cfg, argparse.Namespace(tier=tier, task=None, dry_run=False, force=args.force, cpu=no_gpu)
+                ),
+            )
+        step("run", lambda: (run_plan(cfg, tier, device=device, repeats=1, warmup=0), 0)[1])
     step("report", lambda: cmd_report(cfg, argparse.Namespace(tier=tier, results=None, output=None)))
 
-    print("\n=== smoke test ===")
-    for name, rc in steps:
-        print(f"  {name:10s} {'ok' if rc == 0 else rc}")
-    latest: dict[str, dict] = {}
-    for r in recs:
-        latest[r["run_id"]] = r
-    rows = sorted(latest.values(), key=lambda r: (r["task"], r["tool"], r["device"]))
-    print(f"\n  {'task':16s} {'tool':22s} {'dev':4s} {'status':7s} {'valid':6s} wall_s  params")
-    bad = 0
-    for r in rows:
-        valid = r.get("valid")
-        ok = r["status"] == "ok" and valid is not False
-        bad += not ok
-        p = r["params"]
-        short = ",".join(f"{k}={p[k]}" for k in ("array", "n_src", "beam", "image_size") if k in p)
-        print(
-            f"  {r['task']:16s} {r['tool']:22s} {r['device']:4s} {r['status']:7s} "
-            f"{str(valid):6s} {r['wall_s']:6.1f}  {short}"
-        )
-    print(f"\n{len(rows)} runs, {bad} failed or invalid. Logs: {results_dir(cfg, tier) / 'logs'}")
+    table, bad = smoke_table(cfg, tier)
+    text = "=== smoke test ===\n" + "".join(f"  {n:10s} {'ok' if rc == 0 else rc}\n" for n, rc in steps)
+    text += "\n" + table + "\n"
+    print("\n" + text)
+    with contextlib.suppress(OSError):
+        (results_dir(cfg, tier) / "smoke.md").write_text("```\n" + text + "```\n")
     return 0 if bad == 0 and all(rc == 0 for _, rc in steps) else 1
 
 
@@ -840,6 +930,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_sky_args(sp)
     sp.add_argument("--skip-sim", action="store_true")
     sp.add_argument("--force", action="store_true", help="re-simulate even if datasets exist")
+    sp.add_argument(
+        "--summary", action="store_true", help="only print the pass/fail table of the runs already done"
+    )
     sp.set_defaults(func=cmd_smoke, tier="S")
     return p
 

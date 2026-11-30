@@ -103,6 +103,7 @@ cluster:
   account: ${SKSGPU_SLURM_ACCOUNT}           # required (-A); `sacctmgr show assoc user=$USER`
   qos_small: ${SKSGPU_SLURM_QOS_SMALL:-}  # QOS for the smoke test, sim/arrays of tier S, probes (empty: default)
   shards: 8                   # job-array size per device
+  shards_small: 4             # job-array size per device for the smoke test
   modules: ${SKSGPU_MODULES:-}   # `module load`ed in every job (space-separated), e.g. apptainer
   timeout_s: 21600            # per-run timeout inside a job
   timeout_s_tiers: {S: 900}   # shorter per-run timeouts by tier (the smoke test)
@@ -141,6 +142,7 @@ cluster:
     smoke: {cpus_per_task: 16, mem: 32G, time: "01:00:00"}
     sim: {cpus_per_task: 16, mem: 64G, time: "04:00:00"}
     probe: {cpus_per_task: 1, mem: 2G, time: "00:05:00"}
+    summary: {cpus_per_task: 1, mem: 4G, time: "00:15:00"}   # the smoke test's pass/fail table
 
 # Filesystems (set the roots in .env or config/site.yaml):
 #   the repo       code, .venv, .env, on a disk every node can see

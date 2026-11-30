@@ -100,6 +100,11 @@ case "${name}" in
         check "wsclean" "WSClean version" wsclean --version
         check "wsclean has IDG" "IDG is available" wsclean --version
         check "wsclean has EveryBeam" "EveryBeam is available" wsclean --version
+        # IDG's GPU kernels are compiled at run time by NVRTC, which loads this.
+        if run test -d /usr/local/cuda; then
+            check "NVRTC builtins (IDG on GPU)" "libnvrtc-builtins.so " sh -c 'ldconfig -p | grep libnvrtc-builtins'
+            check "CUDA headers for NVRTC (IDG on GPU)" "cuda_runtime.h" ls /usr/local/cuda/include/cuda_runtime.h
+        fi
         check "aoflagger" "AOFlagger" aoflagger --version
         ;;
     oskar)
@@ -123,6 +128,7 @@ print('numpy', numpy.__version__, 'ducc0', ducc0.__version__)"
                 python -c "import cupy, ska_sdp_func.grid_data; print('cupy', cupy.__version__)"
         fi
         check "ska_benchmark.py" "feko-dir" python /opt/mwa_hyperbeam/benches/ska_benchmark.py --help
+        check "EveryBeam package metadata" "^0\." python -c "from importlib.metadata import version; print(version('everybeam'))"
         check "hyperbeam links the shared HDF5" "libhdf5" \
             sh -c 'find /opt/venv -name "mwa_hyperbeam*.so" -exec ldd {} +'
         ;;
