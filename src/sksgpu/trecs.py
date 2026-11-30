@@ -296,6 +296,29 @@ def first_readme(mirrors: list[str], dest: Path, retries: int = 2) -> tuple[str,
     )
 
 
+# VizieR mirror hosts tried by `fetch` when trecs.discover_mirrors is on, besides
+# trecs.mirrors, with the paths their catalogue file areas may sit under. Hosts that
+# don't answer are skipped; the mirrors' own list (mirrors.gml) can add more.
+VIZIER_HOSTS = [
+    "cdsarc.cds.unistra.fr",  # CDS, Strasbourg
+    "vizier.cds.unistra.fr",
+    "vizier.cfa.harvard.edu",  # CfA, USA
+    "vizier.nao.ac.jp",  # NAOJ, Japan
+    "vizier.idia.ac.za",  # IDIA, South Africa
+    "vizier.iucaa.in",  # IUCAA, India
+    "vizier.china-vo.org",  # China-VO
+    "vizier.inasan.ru",  # INASAN, Russia
+]
+CATALOGUE = "VII/282"
+CATALOGUE_PATHS = [
+    f"/ftp/cats/{CATALOGUE}/",
+    f"/VizieR/ftp/cats/{CATALOGUE}/",
+    f"/viz-bin/ftp/cats/{CATALOGUE}/",
+    f"/vizier/ftp/cats/{CATALOGUE}/",
+    f"/ftp/{CATALOGUE}/",
+]
+
+
 def fetch(
     dest: Path,
     mirrors: str | list[str] | None = None,
@@ -303,22 +326,63 @@ def fetch(
     list_only: bool = False,
     tier: str | None = "wide",
     min_flux_mjy: float | None = None,
+    connections: int = 8,
+    use_mirrors: int = 3,
+    discover: bool = False,
+    hosts: list[str] | None = None,
+    rank_only: bool = False,
 ) -> dict:
     """Download the T-RECS catalogue (ReadMe + chosen files) into ``dest``.
 
-    ``mirrors`` are base URLs (or local directories) tried in order: the
-    ReadMe comes from the first that serves it, and each data file from that
-    mirror or, failing it, the others. Each file is resumed if partly there,
-    checked against the size its ReadMe implies (fixed-width ASCII), and
-    unpacked if it came gzipped. ``SOURCE.json`` records where each file came
-    from, its size, sha256 and the date.
+    ``mirrors`` are base URLs (or a local directory). Over http(s), every mirror
+    that serves the ReadMe is used (with ``discover``, also those found on
+    ``hosts``, default VIZIER_HOSTS): each file is looked up on each mirror
+    (``.gz`` first), the mirrors are timed, and the files are downloaded in
+    byte-range segments from the fastest ``use_mirrors`` mirrors at once, with
+    ``connections`` transfers per mirror (:mod:`sksgpu.fetcher`). Each file is
+    resumed if partly there, unpacked, checked (gzip CRC; size against its
+    ReadMe), and ``SOURCE.json`` records where each came from, its size, sha256
+    and the date. A local directory is copied file by file. ``rank_only`` just
+    prints the mirrors and their speeds.
     """
     if isinstance(mirrors, str):
         mirrors = [mirrors]
     mirrors = list(dict.fromkeys(normalise_base(m) for m in (mirrors or MIRRORS)))
     dest.mkdir(parents=True, exist_ok=True)
-    base_url, readme_path = first_readme(mirrors, dest)
-    readme = readme_path.read_text(errors="replace")
+    local = [m for m in mirrors if m.startswith("file://")]
+    if local and mirrors[0].startswith("file://"):
+        base_url, readme_path = first_readme(mirrors, dest)
+        readme = readme_path.read_text(errors="replace")
+        chosen = _listing(base_url, readme, wanted, tier)
+        if list_only or rank_only:
+            return {"files": [f.name for f in parse_file_summary(readme)], "chosen": [f.name for f in chosen]}
+        order = [base_url] + [m for m in mirrors if m != base_url]
+        sources = {}
+        for f in chosen:
+            if not _complete(dest, f):
+                sources[f.name] = [_fetch_any(order, f, dest)]
+        return _record(dest, base_url, chosen, sources, wanted, tier, min_flux_mjy)
+    import asyncio
+
+    return asyncio.run(
+        _fetch_http(
+            dest,
+            [m for m in mirrors if not m.startswith("file://")],
+            wanted,
+            list_only,
+            tier,
+            min_flux_mjy,
+            connections,
+            use_mirrors,
+            (VIZIER_HOSTS if hosts is None else hosts) if discover else [],
+            discover,
+            rank_only,
+        )
+    )
+
+
+def _listing(base_url: str, readme: str, wanted, tier) -> list[CdsFile]:
+    """Print the ReadMe's data files (chosen ones marked) and return the chosen ones."""
     files = parse_file_summary(readme)
     chosen = choose_files(files, wanted, None if wanted else tier)
     print(
@@ -331,18 +395,23 @@ def fetch(
         cols = readme_columns(readme, f.name)
         if cols:
             print(f"      columns: {' '.join(cols)}")
-    if list_only:
-        return {"files": [f.name for f in files], "chosen": [f.name for f in chosen]}
+    return chosen
+
+
+def _complete(dest: Path, f: CdsFile) -> bool:
+    target = dest / f.name.removesuffix(".gz")
+    return target.exists() and bool(f.expected_bytes) and target.stat().st_size == f.expected_bytes
+
+
+def _record(
+    dest: Path, base_url: str, chosen, sources: dict, wanted, tier, min_flux_mjy, mirrors=None
+) -> dict:
+    """Check sizes, write SOURCE.json, prepare the tier."""
     record = {"url": base_url, "date": dt.datetime.now(dt.timezone.utc).isoformat(), "files": {}}
-    # The ReadMe's mirror first, then the others.
-    order = [base_url] + [m for m in mirrors if m != base_url]
+    if mirrors:
+        record["mirrors"] = mirrors
     for f in chosen:
         target = dest / f.name.removesuffix(".gz")
-        source = "already here"
-        if not (target.exists() and f.expected_bytes and target.stat().st_size == f.expected_bytes):
-            t0 = time.monotonic()
-            source = _fetch_any(order, f, dest)
-            took = time.monotonic() - t0
         size = target.stat().st_size
         if f.expected_bytes and size != f.expected_bytes:
             log.warning(
@@ -351,12 +420,13 @@ def fetch(
                 size,
                 f.expected_bytes,
             )
-        record["files"][target.name] = {"bytes": size, "sha256": file_sha256(target), "from": source}
-        if source == "already here":
+        record["files"][target.name] = {
+            "bytes": size,
+            "sha256": file_sha256(target),
+            "from": sources.get(f.name, "already here"),
+        }
+        if f.name not in sources:
             print(f"  {target.name}: already here ({size / 1e9:.2f} GB)")
-        else:
-            rate = size / 1e6 / max(took, 1e-3)
-            print(f"  {target.name}: {size / 1e9:.2f} GB in {took / 60:.1f} min ({rate:.1f} MB/s)")
     (dest / "SOURCE.json").write_text(json.dumps(record, indent=1) + "\n")
     print(f"T-RECS files in {dest} (provenance in SOURCE.json)")
     if not wanted and tier:
@@ -366,6 +436,113 @@ def fetch(
         f"For a larger independent area, run the T-RECS code: {TRECS_CODE}"
     )
     return record
+
+
+async def _fetch_http(
+    dest,
+    bases,
+    wanted,
+    list_only,
+    tier,
+    min_flux_mjy,
+    connections,
+    use_mirrors,
+    hosts,
+    discover,
+    rank_only,
+) -> dict:
+    from . import fetcher
+
+    async with fetcher.session(connections) as sess:
+        found = await fetcher.find_mirrors(
+            sess,
+            bases,
+            hosts,
+            CATALOGUE_PATHS,
+            "ReadMe",
+            accept=lambda text: bool(parse_file_summary(text)),
+            discover=discover,
+        )
+        if not found:
+            raise RuntimeError(
+                "no mirror served the T-RECS ReadMe (tried "
+                + ", ".join([*bases, *hosts])
+                + ")\nTry another mirror (--url, or trecs.mirrors), a local copy (--url /path/to/dir), "
+                f"or run the T-RECS code: {TRECS_CODE}"
+            )
+        base_url, readme = found[0]
+        (dest / "ReadMe").write_text(readme)
+        chosen = _listing(base_url, readme, wanted, tier)
+        if list_only:
+            return {"files": [f.name for f in parse_file_summary(readme)], "chosen": [f.name for f in chosen]}
+        todo = chosen if rank_only else [f for f in chosen if not _complete(dest, f)]
+        names = {f.name: ([f.name] if f.name.endswith(".gz") else [f.name + ".gz", f.name]) for f in todo}
+        working = [b for b, _ in found]
+        print(
+            f"Mirrors serving the catalogue: {len(working)}; looking up {len(todo)} files on each", flush=True
+        )
+        ranking = await fetcher.rank(
+            sess, working, names, test=bool(todo) and (rank_only or len(working) > 1)
+        )
+        _print_ranking(ranking, todo)
+        if rank_only:
+            return {"mirrors": {b: ranking.rates[b] for b in ranking.order}}
+        jobs, missing = [], []
+        for f in todo:
+            copies = ranking.copies[f.name]
+            if not copies:
+                missing.append(f.name)
+                continue
+            target = dest / f.name.removesuffix(".gz")
+            for n in names[f.name]:  # single-stream downloads from older versions
+                for extra in (".partial", ".partial.url"):
+                    (dest / (n + extra)).unlink(missing_ok=True)
+
+            def finish(path: Path, target: Path = target) -> None:
+                try:
+                    _finish(path, target)
+                except CorruptDownloadError as exc:
+                    raise fetcher.CorruptError(str(exc)) from exc
+
+            jobs.append(
+                fetcher.Job(f.name, fetcher.attempts_for(copies, ranking.rates, use_mirrors), dest, finish)
+            )
+        if missing:
+            raise RuntimeError(f"not on any working mirror: {', '.join(missing)}")
+        sources: dict[str, list[str]] = {}
+
+        def done(job) -> str:
+            target = dest / job.key.removesuffix(".gz")
+            took = time.monotonic() - job.t0
+            size = target.stat().st_size
+            sources[job.key] = [m + job.attempt.name for m in sorted(job.used)]
+            hosts_used = ", ".join(fetcher._host(m) for m in sorted(job.used))
+            return f"  {target.name}: {size / 1e9:.2f} GB in {took / 60:.1f} min from {hosts_used}"
+
+        if jobs:
+            total = sum(j.attempt.size for j in jobs)
+            print(
+                f"Downloading {len(jobs)} files ({total / 1e9:.1f} GB as served) with {connections} "
+                "connections per mirror",
+                flush=True,
+            )
+        failed = await fetcher.download(sess, jobs, connections, on_done=done)
+    if failed:
+        raise RuntimeError(
+            "these files did not download:\n  "
+            + "\n  ".join(f"{j.key}: {j.failed}" for j in failed)
+            + "\nRun the same command again: finished files and segments are kept."
+        )
+    rates = {b: round(ranking.rates[b], 1) for b in ranking.order}
+    return _record(dest, base_url, chosen, sources, wanted, tier, min_flux_mjy, rates)
+
+
+def _print_ranking(ranking, todo) -> None:
+    print("  mirror                                                       MB/s   files")
+    for b in ranking.order:
+        n = sum(any(c.base == b for c in ranking.copies[f.name]) for f in todo)
+        rate = f"{ranking.rates[b]:6.1f}" if ranking.rates[b] else "     -"
+        print(f"  {b:60s} {rate}   {n}/{len(todo)}")
 
 
 def _finish(got: Path, target: Path) -> None:

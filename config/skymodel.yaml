@@ -82,6 +82,16 @@ trecs:
   # lowest frequency), which is what the simulation reads.
   tier: wide
   min_flux_mjy: 0.1
+  # Downloading: every mirror above that serves the catalogue is used, plus, with
+  # discover_mirrors, the VizieR mirrors (CDS, CfA, NAOJ, IDIA, IUCAA, China-VO,
+  # INASAN, and any others their mirrors.gml lists; `hosts` replaces that list).
+  # `sksgpu trecs mirrors` times them; `fetch` then downloads each file in
+  # byte-range segments from the fastest use_mirrors at once, with `connections`
+  # transfers per mirror.
+  discover_mirrors: true
+  hosts: null
+  use_mirrors: 3
+  connections: 8
   files: []                   # read these files in `dir` instead (e.g. T-RECS code output)
   # Column names for catalogues whose names differ from T-RECS's FITS output
   # (`sksgpu trecs fetch` prints each file's columns). Defaults: fluxes I<MHz>
