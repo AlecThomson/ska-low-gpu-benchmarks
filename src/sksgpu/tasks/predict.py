@@ -84,8 +84,8 @@ def _hyperdrive(cfg, point, ds, device, variant) -> RunSpec:
         data = beam_data_placeholder(point["beam"])
         if data:
             argv += ["--beam-file", data]
-    if device == "cpu":
-        argv += ["--cpu"]
+    # No --cpu: CPU runs use the cpu image, built without CUDA, where hyperdrive has no
+    # --cpu flag (it exists only with the cuda/hip features) and always models on the CPU.
     argv += [str(a) for a in (cfg.tools.get("hyperdrive_extra_args") or [])]
     return RunSpec(
         task=TASK,
