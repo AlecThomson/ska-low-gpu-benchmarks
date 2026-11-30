@@ -26,6 +26,16 @@ def test_wsclean():
     assert out == {"inversion_s": 62.5, "prediction_s": 10.0, "deconvolution_s": 0.0}
 
 
+def test_gaincal_iterations():
+    out = parse_dp3(
+        "Total DP3 time 0.2 real 0.1 user 0.0 system\n"
+        "        Converged: 3, stalled: 0, non converged: 1, failed: 0\n"
+        "        Iters converged: 40, stalled: 0, non converged: 200, failed: 0\n"
+    )
+    assert out["solves_converged"] == 3 and out["solves_not_converged"] == 1
+    assert out["iterations_mean"] == (3 * 40 + 200) / 4 and out["iterations_max"] == 200
+
+
 def test_dp3_iterations():
     out = parse_dp3("Total DP3 time 0.18 real 0.06 user 0.05 system\n  Iterations taken: [51, 12]\n")
     assert out["iterations_max"] == 51 and out["iterations_mean"] == 31.5

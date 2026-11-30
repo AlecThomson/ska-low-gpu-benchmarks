@@ -53,6 +53,12 @@ def test_plan_smoke_tier(cfg, env_dirs):
     assert beams == {"none", "analytic", "eep-grid", "eep-sph"}
     groups = group_by_dataset(plan.specs)
     assert groups[-1][0] is None  # dataset-free runs (OSKAR predict, beam) last
+    # GainCal: a second DP3 comparator, CPU only, writing an h5parm.
+    gc = [sp for sp in plan.specs if sp.tool == "dp3-gaincal"]
+    assert gc and {sp.device for sp in gc} == {"cpu"}
+    assert all(
+        "gaincal.parmdb={out}/sols.h5" in sp.argv and "gaincal.caltype=fulljones" in sp.argv for sp in gc
+    )
     # DP3 runs on the CPU only, full-Jones.
     dp3 = [sp for sp in plan.specs if sp.task == "calibrate" and sp.tool == "dp3"]
     assert {sp.device for sp in dp3} == {"cpu"}
@@ -197,7 +203,7 @@ def test_unsupported_combinations_are_left_out(cfg, env_dirs):
 @needs_array
 def test_smoke_tier_is_small_and_quick(cfg, env_dirs):
     plan = build_plan(cfg, "S")
-    assert len(plan.specs) < 50
+    assert len(plan.specs) < 60
     beam_runs = [sp for sp in plan.specs if sp.task == "beam"]
     assert beam_runs and all(sp.params["repeats"] == 1 and sp.params["n_dir"] == 50 for sp in beam_runs)
     # DP3 evaluates the beam at hyperdrive's cadence, not every timestep.

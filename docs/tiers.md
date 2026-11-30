@@ -31,7 +31,7 @@ and 0.849 s for every AA2 variant.
 ## S: smoke test
 
 Reference: `smoke` array, 282 kHz bandwidth, 27.2 s, 10 sources, analytic beam,
-256-pixel image, no noise, and the simulated sky is exactly the calibration model. 49 runs.
+256-pixel image, no noise, and the simulated sky is exactly the calibration model. 51 runs.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Size |
 |---|---|---|---|---|---|---|
