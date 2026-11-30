@@ -76,7 +76,13 @@ trecs:
     - https://cdsarc.cds.unistra.fr/ftp/VII/282/
     - https://cdsarc.cds.unistra.fr/VizieR/ftp/cats/VII/282/
     - https://vizier.cfa.harvard.edu/VizieR/ftp/cats/VII/282/
-  files: []                   # catalogue files in `dir`; empty: all of them
+  # The release has three tiers, separate simulations of different areas and
+  # depths: deep, medium and wide. Only one is used. `fetch` downloads it and
+  # compacts it to prepared_<tier>.fits (sources above min_flux_mjy at the
+  # lowest frequency), which is what the simulation reads.
+  tier: wide
+  min_flux_mjy: 0.1
+  files: []                   # read these files in `dir` instead (e.g. T-RECS code output)
   # Column names for catalogues whose names differ from T-RECS's FITS output
   # (`sksgpu trecs fetch` prints each file's columns). Defaults: fluxes I<MHz>
   # in mJy; x_coord/y_coord (or longitude/latitude); bmaj/bmin or size; PA.

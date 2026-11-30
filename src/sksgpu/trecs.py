@@ -31,6 +31,7 @@ T-RECS code for the area you need.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import gzip
 import hashlib
@@ -116,26 +117,37 @@ def parse_file_summary(readme: str) -> list[CdsFile]:
     return files
 
 
-def readme_columns(readme: str, filename: str) -> list[str]:
-    """Column labels from the ReadMe's byte-by-byte description of ``filename``."""
-    lines = readme.splitlines()
-    cols, inside = [], False
-    for line in lines:
+def readme_layout(readme: str, filename: str) -> list[tuple[str, int, int]]:
+    """Columns of ``filename`` from the ReadMe's byte-by-byte description:
+    (label, first byte, last byte), 1-based and inclusive. A description can
+    name several files, or a pattern (``sfgswide*.dat``)."""
+    import fnmatch
+
+    name = filename.removesuffix(".gz")
+    cols, inside, rules = [], False, 0
+    for line in readme.splitlines():
         if line.lower().startswith("byte-by-byte description of file"):
-            inside = filename.split(".gz")[0] in line
-            cols_rule = 0
+            names = line.split(":", 1)[1].split() if ":" in line else []
+            inside = any(fnmatch.fnmatch(name, n.strip(",")) for n in names)
+            rules = 0
             continue
         if not inside:
             continue
         if line.startswith("----"):
-            cols_rule += 1
-            if cols_rule == 3:
+            rules += 1
+            if rules == 3:
                 inside = False
             continue
-        m = re.match(r"\s*\d+(?:-\s*\d+)?\s+\S+\s+\S+\s+(\S+)", line)
-        if cols_rule == 2 and m:
-            cols.append(m.group(1))
+        m = re.match(r"\s*(\d+)(?:-\s*(\d+))?\s+\S+\s+\S+\s+(\S+)", line)
+        if rules == 2 and m:
+            first = int(m.group(1))
+            cols.append((m.group(3), first, int(m.group(2) or first)))
     return cols
+
+
+def readme_columns(readme: str, filename: str) -> list[str]:
+    """Column labels from the ReadMe's byte-by-byte description of ``filename``."""
+    return [label for label, _, _ in readme_layout(readme, filename)]
 
 
 def normalise_base(base: str) -> str:
@@ -190,10 +202,17 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def choose_files(files: list[CdsFile], wanted: list[str] | None) -> list[CdsFile]:
-    """Files named in ``wanted`` (glob patterns), else the AGN and SFG catalogues, else all."""
+# The release's three tiers (Bonaldi et al. 2019): separate simulations of
+# different areas and depths, so only one is ever used. Matched in file names.
+TIERS = {"deep": "deep", "medium": "medi", "wide": "wide"}
+
+
+def choose_files(files: list[CdsFile], wanted: list[str] | None, tier: str | None = None) -> list[CdsFile]:
+    """Files named in ``wanted`` (glob patterns), else the AGN and SFG catalogues
+    of ``tier``, else all AGN and SFG catalogues."""
     import fnmatch
 
+    files = [f for f in files if "/" not in f.name and "*" not in f.name]
     if wanted:
         out = [f for f in files if any(fnmatch.fnmatch(f.name, w) for w in wanted)]
         missing = [w for w in wanted if not any(fnmatch.fnmatch(f.name, w) for f in files)]
@@ -201,7 +220,13 @@ def choose_files(files: list[CdsFile], wanted: list[str] | None) -> list[CdsFile
             raise ValueError(f"not in the catalogue's file list: {', '.join(missing)}")
         return out
     pops = [f for f in files if re.search(r"\b(agn|sfg|star.?forming)", f"{f.name} {f.explanation}", re.I)]
-    return pops or files
+    pops = pops or files
+    if tier:
+        key = TIERS.get(tier, tier)
+        pops = [f for f in pops if key in f.name.lower()]
+        if not pops:
+            raise ValueError(f"no catalogue files of tier {tier!r} (file names containing {key!r})")
+    return pops
 
 
 def first_readme(mirrors: list[str], dest: Path, retries: int = 2) -> tuple[str, Path]:
@@ -229,6 +254,8 @@ def fetch(
     mirrors: str | list[str] | None = None,
     wanted: list[str] | None = None,
     list_only: bool = False,
+    tier: str | None = "wide",
+    min_flux_mjy: float | None = None,
 ) -> dict:
     """Download the T-RECS catalogue (ReadMe + chosen files) into ``dest``.
 
@@ -246,8 +273,10 @@ def fetch(
     base_url, readme_path = first_readme(mirrors, dest)
     readme = readme_path.read_text(errors="replace")
     files = parse_file_summary(readme)
-    chosen = choose_files(files, wanted)
-    print(f"T-RECS catalogue at {base_url}: {len(files)} data files")
+    chosen = choose_files(files, wanted, None if wanted else tier)
+    print(
+        f"T-RECS catalogue at {base_url}: {len(files)} data files ({'chosen' if wanted else tier} marked *)"
+    )
     for f in files:
         size = f"{f.expected_bytes / 1e9:7.2f} GB" if f.expected_bytes else "      ? GB"
         mark = "*" if f in chosen else " "
@@ -285,6 +314,8 @@ def fetch(
         print(f"  {target.name}: {size / 1e9:.2f} GB")
     (dest / "SOURCE.json").write_text(json.dumps(record, indent=1) + "\n")
     print(f"T-RECS files in {dest} (provenance in SOURCE.json)")
+    if not wanted and tier:
+        prepare(dest, tier, [f.name.removesuffix(".gz") for f in chosen], min_flux_mjy)
     print(
         f"The published catalogues cover a limited area; sksgpu tiles them over the field. "
         f"For a larger independent area, run the T-RECS code: {TRECS_CODE}"
@@ -303,6 +334,113 @@ def _fetch_any(mirrors: list[str], f: CdsFile, dest: Path) -> tuple[Path, str]:
             except (urllib.error.URLError, OSError, RuntimeError) as exc:
                 errors.append(f"{base}{name}: {exc}")
     raise RuntimeError(f"{f.name} not available from any mirror:\n  " + "\n  ".join(errors))
+
+
+# ---------------------------------------------------------------------------
+# Preparing: the downloaded tier, cut and compacted once
+# ---------------------------------------------------------------------------
+MIN_FLUX_MJY = 0.1  # at the lowest frequency (150 MHz); trecs.min_flux_mjy
+
+
+def prepared_path(tdir: Path, tier: str) -> Path:
+    return Path(tdir) / f"prepared_{tier}.fits"
+
+
+def _bytes_to_float(block: np.ndarray) -> np.ndarray:
+    """A 2-D uint8 block of fixed-width text fields -> floats (blank fields -> NaN)."""
+    s = np.ascontiguousarray(block).view(f"S{block.shape[1]}").ravel()
+    try:
+        return s.astype(float)
+    except ValueError:
+        out = np.full(len(s), np.nan)
+        for i, v in enumerate(s):
+            with contextlib.suppress(ValueError):
+                out[i] = float(v)
+        return out
+
+
+def read_fixed_width(
+    path: Path,
+    layout: list[tuple[str, int, int]],
+    labels: list[str],
+    cut: tuple[str, float] | None = None,
+    chunk_bytes: int = 1 << 28,
+) -> dict[str, np.ndarray]:
+    """Columns ``labels`` of a CDS fixed-width file, read in chunks, keeping
+    only rows where ``cut[0] >= cut[1]``. Lines may have trailing blanks
+    trimmed. Only the requested columns are parsed."""
+    spans = {label: (a, b) for label, a, b in layout}
+    width = max(b for _, _, b in layout)
+    parts: dict[str, list[np.ndarray]] = {label: [] for label in labels}
+    with open(path, "rb") as f:
+        while lines := f.readlines(chunk_bytes):
+            rec = np.array([ln.rstrip(b"\r\n") for ln in lines], dtype=f"S{width}")
+            raw = rec.view(np.uint8).reshape(len(rec), width)
+
+            rows = None
+            if cut:
+                a, b = spans[cut[0]]
+                rows = np.flatnonzero(_bytes_to_float(raw[:, a - 1 : b]) >= cut[1])
+            for label in labels:
+                a, b = spans[label]
+                block = raw[:, a - 1 : b] if rows is None else raw[rows, a - 1 : b]
+                parts[label].append(_bytes_to_float(block))
+    return {label: np.concatenate(v) if v else np.array([]) for label, v in parts.items()}
+
+
+def _find(names: list[str], *candidates: str) -> str | None:
+    lower = {n.lower(): n for n in names}
+    return next((lower[c.lower()] for c in candidates if c.lower() in lower), None)
+
+
+def prepare(tdir: Path, tier: str, files: list[str] | None = None, min_flux_mjy: float | None = None) -> Path:
+    """Compact the tier's downloaded catalogues into ``prepared_<tier>.fits``:
+    only the columns sksgpu uses, only sources above ``min_flux_mjy`` at the
+    lowest frequency, and a ``pop`` column (agn/sfg). Reads the CDS
+    fixed-width files once, in a streaming pass."""
+    from astropy.table import Table, vstack
+
+    tdir = Path(tdir)
+    readme = (tdir / "ReadMe").read_text(errors="replace")
+    min_flux = MIN_FLUX_MJY if min_flux_mjy is None else float(min_flux_mjy)
+    if files is None:
+        files = [f.name.removesuffix(".gz") for f in choose_files(parse_file_summary(readme), None, tier)]
+    tables, counts = [], {}
+    for name in files:
+        layout = readme_layout(readme, name)
+        if not layout:
+            raise RuntimeError(f"the ReadMe has no byte-by-byte description of {name}")
+        labels = [label for label, _, _ in layout]
+        fluxes = flux_columns(labels)
+        low = list(fluxes.values())[:2]
+        pos = [_find(labels, "x_coord", "xcoord"), _find(labels, "y_coord", "ycoord")]
+        if None in pos:
+            pos = [_find(labels, "longitude", "GLON"), _find(labels, "latitude", "GLAT")]
+        shape = [
+            c
+            for c in (
+                _find(labels, *n) for n in (("bmaj",), ("bmin",), ("PA",), ("Size", "size"), ("e1",), ("e2",))
+            )
+            if c
+        ]
+        want = list(dict.fromkeys(low + [p for p in pos if p] + shape))
+        print(f"  {name}: reading {', '.join(want)} for sources >= {min_flux} mJy at {low[0]}...")
+        cols = read_fixed_width(tdir / name, layout, want, cut=(low[0], min_flux))
+        t = Table(cols)
+        t["pop"] = "agn" if "agn" in name.lower() else "sfg"
+        tables.append(t)
+        counts[name] = len(t)
+        print(f"  {name}: {len(t)} sources kept")
+    table = vstack(tables, metadata_conflicts="silent")
+    table.meta.update({"TIER": tier, "MINFLUX": min_flux})
+    out = prepared_path(tdir, tier)
+    table.write(out, overwrite=True)
+    (tdir / f"prepared_{tier}.json").write_text(
+        json.dumps({"tier": tier, "min_flux_mjy": min_flux, "rows": counts, "total": len(table)}, indent=1)
+        + "\n"
+    )
+    print(f"prepared {out}: {len(table)} sources")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -360,8 +498,9 @@ def to_skymodel(table, cfg: dict):
     n = len(table)
 
     def col(name, default=0.0):
-        if name and name in names:
-            return np.ma.filled(np.ma.asarray(table[name], dtype=float), np.nan)
+        found = _find(names, name) if name else None
+        if found:
+            return np.ma.filled(np.ma.asarray(table[found], dtype=float), np.nan)
         return np.full(n, default, dtype=float)
 
     s1 = col(fcols[freqs[0]]) * 1e-3
@@ -373,11 +512,13 @@ def to_skymodel(table, cfg: dict):
         alpha = np.full(n, float(cfg.get("default_alpha", -0.7)))
     alpha = np.where(np.isfinite(alpha), alpha, float(cfg.get("default_alpha", -0.7)))
 
-    x_name, y_name = cols.get("x_deg", "x_coord"), cols.get("y_deg", "y_coord")
-    if x_name in names and y_name in names:
+    x_name = cols.get("x_deg") or _find(names, "x_coord", "xcoord")
+    y_name = cols.get("y_deg") or _find(names, "y_coord", "ycoord")
+    if x_name and y_name and _find(names, x_name) and _find(names, y_name):
         x, y = col(x_name), col(y_name)
     else:
-        lon, lat = col(cols.get("lon_deg", "longitude")), col(cols.get("lat_deg", "latitude"))
+        lon = col(cols.get("lon_deg") or _find(names, "longitude", "GLON"), np.nan)
+        lat = col(cols.get("lat_deg") or _find(names, "latitude", "GLAT"), np.nan)
         if not (np.isfinite(lon).any() and np.isfinite(lat).any()):
             raise KeyError(
                 f"no positions (x_coord/y_coord or longitude/latitude). Columns: {', '.join(names)}"
@@ -390,11 +531,19 @@ def to_skymodel(table, cfg: dict):
         x, y = dlon * np.cos(np.radians(lat)), lat - lat0
 
     bmaj = col(cols.get("bmaj_arcsec", "bmaj"), np.nan)
-    if not np.isfinite(bmaj).any():
-        bmaj = col(cols.get("size_arcsec", "size"), 0.0)
     bmin = col(cols.get("bmin_arcsec", "bmin"), np.nan)
+    pa = col(cols.get("pa_deg", "PA"), np.nan)
+    if not np.isfinite(bmaj).any():
+        # The CDS release: an apparent size, and for star-forming galaxies
+        # ellipticity components e1, e2 (|e| = (1 - b/a) / (1 + b/a)).
+        bmaj = col(cols.get("size_arcsec", "size"), 0.0)
+        e1, e2 = col("e1", np.nan), col("e2", np.nan)
+        e = np.clip(np.hypot(e1, e2), 0, 0.99)
+        ratio = np.where(np.isfinite(e), (1 - e) / (1 + e), 1.0)
+        bmin = bmaj * ratio
+        pa = np.where(np.isfinite(e1) & np.isfinite(e2), 0.5 * np.degrees(np.arctan2(e2, e1)) % 180.0, 0.0)
     bmin = np.where(np.isfinite(bmin), bmin, bmaj)
-    pa = col(cols.get("pa_deg", "PA"), 0.0)
+    pa = np.where(np.isfinite(pa), pa, 0.0)
     return SkyModel(
         name=np.array([f"trecs{i:08d}" for i in range(n)]),
         ra_deg=x,
@@ -423,18 +572,28 @@ def load(cfg: dict):
     tdir = Path(cfg.get("dir") or "")
     if "${" in str(tdir) or not tdir.exists():
         raise FileNotFoundError(f"T-RECS directory {tdir} not found (run `sksgpu trecs fetch`)")
+    tier = cfg.get("tier") or "wide"
     names = cfg.get("files") or []
-    paths = (
-        [tdir / n for n in names]
-        if names
-        else sorted(
+    if names:
+        paths = [tdir / n for n in names]
+    elif prepared_path(tdir, tier).exists():
+        paths = [prepared_path(tdir, tier)]
+    else:
+        # T-RECS code output, or small catalogues: the tier's files as they are.
+        key = TIERS.get(tier, tier)
+        paths = sorted(
             p
             for p in tdir.iterdir()
-            if p.is_file() and p.name not in ("ReadMe", "SOURCE.json") and not p.name.endswith(".partial")
+            if p.is_file()
+            and p.suffix in (".fits", ".fit", ".dat")
+            and not p.name.startswith("prepared_")
+            and (key in p.name.lower() or p.suffix != ".dat")
         )
-    )
     if not paths:
-        raise FileNotFoundError(f"no T-RECS catalogue files in {tdir}")
+        raise FileNotFoundError(
+            f"no T-RECS catalogue files of tier {tier!r} in {tdir} (run `sksgpu trecs fetch`)"
+        )
+    meta_tier = {"trecs_tier": tier}
     parts, meta = [], {"trecs_files": {}}
     for path in paths:
         table = read_table(path)
@@ -445,7 +604,7 @@ def load(cfg: dict):
 
     sky = SkyModel(**{f.name: np.concatenate([getattr(p, f.name) for p in parts]) for f in fields(SkyModel)})
     side = float(cfg.get("patch_side_deg") or 0.0) or float(max(np.ptp(sky.ra_deg), np.ptp(sky.dec_deg)))
-    meta.update(trecs_components=len(sky), trecs_patch_side_deg=side)
+    meta.update(meta_tier, trecs_components=len(sky), trecs_patch_side_deg=side)
     return sky, side, meta
 
 

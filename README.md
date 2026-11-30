@@ -111,8 +111,11 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    uv run sksgpu trecs fetch       # --list shows the files and their columns first
    ```
 
-   It downloads from the CDS, or from a VizieR mirror if the CDS is down. Pass
-   `--url` to use another mirror, or a directory holding a copy.
+   It downloads one tier of the release (`wide` by default; the tiers are
+   separate simulations, so they aren't mixed), from the CDS or a VizieR mirror
+   if the CDS is down, then keeps the sources above `trecs.min_flux_mjy` in a
+   compact `prepared_<tier>.fits`. Pass `--url` to use another mirror, or a
+   directory holding a copy.
 
    To use your own source catalogue instead (e.g. GLEAM-X), set
    `SKSGPU_CATALOGUE`, map its columns in `config/skymodel.yaml`, and run with
