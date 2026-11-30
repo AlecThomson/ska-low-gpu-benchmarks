@@ -68,6 +68,17 @@ def parse_dp3(text: str) -> dict:
     if its:
         out["iterations_max"] = max(its)
         out["iterations_mean"] = sum(its) / len(its)
+    # GainCal: "Converged: 1, stalled: 0, non converged: 0, failed: 0" and
+    # "Iters converged: 37, stalled: 0, non converged: 0, failed: 0" (mean per state)
+    conv = re.search(r"Converged: (\d+), stalled: (\d+), non converged: (\d+), failed: (\d+)", text)
+    iters = re.search(r"Iters converged: (\d+), stalled: (\d+), non converged: (\d+), failed: (\d+)", text)
+    if conv and iters:
+        n = [int(x) for x in conv.groups()]
+        it = [int(x) for x in iters.groups()]
+        out["solves_converged"], out["solves_not_converged"] = n[0], n[2] + n[3]
+        if sum(n):
+            out["iterations_mean"] = sum(a * b for a, b in zip(n, it, strict=True)) / sum(n)
+            out["iterations_max"] = max(b for a, b in zip(n, it, strict=True) if a)
     # Step breakdown printed after the total: "  57.5% DDECal dp3.ddecal" etc.
     tail = text[text.rfind("Total ") :]
     for pct, step in re.findall(r"^\s*([\d.]+)\s*%\s+([A-Za-z][\w.]*)", tail, flags=re.M):
