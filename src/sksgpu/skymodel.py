@@ -500,10 +500,20 @@ def write_bbs(sky: SkyModel, path: Path) -> Path:
 
     DP3: I(nu) = I0 * 10^(sum_i c_i log10(nu/nu0)^i) with LogarithmicSI=true,
     so c1 = alpha and c2 = q ln(10) for the internal natural-log curvature q.
+
+    Every component goes in one patch, ``all``: DDECal solves one direction per
+    patch, and a component without a patch is a patch of its own, which would
+    make direction-independent calibration a many-direction solve.
     """
+    # The patch position: the flux-weighted mean direction.
+    ra, dec, w = np.deg2rad(sky.ra_deg), np.deg2rad(sky.dec_deg), np.abs(sky.flux_jy) + 1e-30
+    x, y, z = (np.sum(w * v) for v in (np.cos(dec) * np.cos(ra), np.cos(dec) * np.sin(ra), np.sin(dec)))
+    ra0 = float(np.rad2deg(np.arctan2(y, x))) % 360.0 if len(sky) else 0.0
+    dec0 = float(np.rad2deg(np.arctan2(z, np.hypot(x, y)))) if len(sky) else 0.0
     lines = [
-        "format = Name, Type, Ra, Dec, I, Q, U, V, ReferenceFrequency, SpectralIndex, "
-        "LogarithmicSI, MajorAxis, MinorAxis, Orientation"
+        "format = Name, Type, Patch, Ra, Dec, I, Q, U, V, ReferenceFrequency, SpectralIndex, "
+        "LogarithmicSI, MajorAxis, MinorAxis, Orientation",
+        f", , all, {_ra_hms(ra0)}, {_dec_dms(dec0)}",
     ]
     for i in range(len(sky)):
         gauss = sky.major_arcsec[i] > 0
@@ -514,6 +524,7 @@ def write_bbs(sky: SkyModel, path: Path) -> Path:
                 [
                     str(sky.name[i]).replace(",", "_").replace(" ", "_"),
                     "GAUSSIAN" if gauss else "POINT",
+                    "all",
                     _ra_hms(sky.ra_deg[i]),
                     _dec_dms(sky.dec_deg[i]),
                     f"{sky.flux_jy[i]:.10g}",

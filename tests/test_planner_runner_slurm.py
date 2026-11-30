@@ -258,6 +258,7 @@ def test_results_on_older_data_are_not_done(tmp_path):
         {"run_id": "a", "status": "ok", "warmup": False, "dataset_stamp": "old"},
         {"run_id": "b", "status": "ok", "warmup": False, "dataset_stamp": "new"},
         {"run_id": "c", "status": "ok", "warmup": False},  # no dataset
+        {"run_id": "d", "status": "ok", "warmup": False, "valid": False},  # wrong answer: run again
     ]
     f.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
     assert done_run_ids(f, 1, {"a": "new", "b": "new"}) == {"b", "c"}
