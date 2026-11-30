@@ -47,7 +47,9 @@ def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
             task=TASK,
             tool="dp3",
             device="cpu",
-            params=base_params(point, ds),
+            # "check" versions what is compared (2: all four correlations), so a
+            # changed check runs again instead of resuming as done.
+            params={**base_params(point, ds), "check": 2},
             argv=argv,
             container="astron",
             dataset=ds.name,

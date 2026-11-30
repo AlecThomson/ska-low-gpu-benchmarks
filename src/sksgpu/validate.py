@@ -118,6 +118,17 @@ def gain_errors(est: np.ndarray, truth: np.ndarray, ref: int = 0) -> dict:
                 [round(float(np.nanmedian(amp[:, i])), 4), round(float(np.nanmedian(ph[:, i])), 2)]
                 for i in range(amp.shape[1])
             ],
+            # [station][pol: X, Y] -> [amplitude error, signed phase error in degrees]
+            "per_station_pol": [
+                [
+                    [
+                        round(float(np.nanmedian(amp[:, i, k])), 4),
+                        round(float(np.nanmedian(np.angle(ratio[:, i, k], deg=True))), 2),
+                    ]
+                    for k in range(2)
+                ]
+                for i in range(amp.shape[1])
+            ],  # fmt: skip
         }
 
     def score(lbl):
@@ -246,22 +257,35 @@ def check_model(spec: dict, values: dict) -> dict:
         sel = kind == k
         if not sel.any():
             continue
-        tv = np.stack([v[sel][..., 0, 0], v[sel][..., 1, 1]], -1).ravel()
-        tm = np.stack([mm[sel][..., 0, 0], mm[sel][..., 1, 1]], -1).ravel()
-        good = np.abs(tv) > 1e-6 * np.nanmax(np.abs(tv))
-        with np.errstate(all="ignore"):
-            r = tm[good] / tv[good]
-        amp = float(np.nanmedian(np.abs(np.abs(r) - 1)))
-        ph = np.angle(r, deg=True)
-        out[k] = {
-            "baselines": int(len(np.unique(a1[sel] * 10_000 + a2[sel]))),
-            "amp_err_median": round(amp, 4),
-            "phase_err_median_deg": round(float(np.nanmedian(np.abs(ph))), 2),
-            "phase_mean_deg": round(float(np.nanmean(ph)), 2),
-        }
-        ok &= amp <= spec.get("max_amp_err", 0.02) and out[k]["phase_err_median_deg"] <= spec.get(
-            "max_phase_err_deg", 2.0
-        )
+        vs, ms_ = v[sel], mm[sel]
+        res = {"baselines": int(len(np.unique(a1[sel] * 10_000 + a2[sel])))}
+        for name, (i, j) in (("XX", (0, 0)), ("YY", (1, 1))):
+            tv, tm = vs[..., i, j].ravel(), ms_[..., i, j].ravel()
+            good = np.abs(tv) > 1e-6 * np.nanmax(np.abs(tv))
+            with np.errstate(all="ignore"):
+                r = tm[good] / tv[good]
+            amp = float(np.nanmedian(np.abs(np.abs(r) - 1)))
+            ph = np.angle(r, deg=True)
+            res[name] = {
+                "amp_err_median": round(amp, 4),
+                "phase_err_median_deg": round(float(np.nanmedian(np.abs(ph))), 2),
+                "phase_mean_deg": round(float(np.nanmean(ph)), 2),
+            }
+            ok &= amp <= spec.get("max_amp_err", 0.02) and res[name]["phase_err_median_deg"] <= spec.get(
+                "max_phase_err_deg", 2.0
+            )
+        # Cross-hands are small: their difference relative to the parallel hands' amplitude.
+        par = 0.5 * (np.abs(vs[..., 0, 0]) + np.abs(vs[..., 1, 1]))
+        for name, (i, j) in (("XY", (0, 1)), ("YX", (1, 0))):
+            with np.errstate(all="ignore"):
+                rel = np.abs(ms_[..., i, j] - vs[..., i, j]) / par
+                size = np.abs(vs[..., i, j]) / par
+            res[name] = {
+                "diff_rel_median": round(float(np.nanmedian(rel)), 4),
+                "true_rel_median": round(float(np.nanmedian(size)), 4),
+            }
+            ok &= res[name]["diff_rel_median"] <= spec.get("max_cross_rel", 0.02)
+        out[k] = res
     if not spec.get("gate", True):
         return {"ok": None, **out}
     return {"ok": bool(ok), **out}

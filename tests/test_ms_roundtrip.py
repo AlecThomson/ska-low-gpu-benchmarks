@@ -175,7 +175,8 @@ def test_model_check_per_baseline_type(tmp_path):
     assert list(substation_mask(ms)) == [False, False, True]
     spec = {"data": str(ms), "model": str(tmp_path / "model.ms"), "truth": str(tmp_path / "gains.npz")}
     good = check_model(spec, {})
-    assert good["ok"] and good["full-sub"]["phase_err_median_deg"] < 0.01 and "sub-sub" not in good
+    assert good["ok"] and good["full-sub"]["XX"]["phase_err_median_deg"] < 0.01 and "sub-sub" not in good
+    assert good["full-sub"]["XY"]["diff_rel_median"] < 1e-6
     # A model 14 degrees off on the baselines to the substation, as DP3 looked in the smoke test.
     with table(str(tmp_path / "model.ms"), readonly=False, ack=False) as t:
         m, a1, a2 = t.getcol("DATA"), t.getcol("ANTENNA1"), t.getcol("ANTENNA2")
@@ -183,5 +184,15 @@ def test_model_check_per_baseline_type(tmp_path):
         m[sub] *= np.exp(1j * np.deg2rad(14.0)).astype(np.complex64)
         t.putcol("DATA", m)
     bad = check_model(spec, {})
-    assert not bad["ok"] and bad["full-full"]["phase_err_median_deg"] < 0.01
-    assert abs(bad["full-sub"]["phase_mean_deg"] - 14.0) < 0.1
+    assert not bad["ok"] and bad["full-full"]["XX"]["phase_err_median_deg"] < 0.01
+    assert abs(bad["full-sub"]["XX"]["phase_mean_deg"] - 14.0) < 0.1
+    assert abs(bad["full-sub"]["YY"]["phase_mean_deg"] - 14.0) < 0.1
+    # A cross-hand difference alone (XY 5% of the parallel hands) also fails.
+    with table(str(tmp_path / "model.ms"), readonly=False, ack=False) as t:
+        m = t.getcol("DATA")
+        m[sub] *= np.exp(-1j * np.deg2rad(14.0)).astype(np.complex64)
+        m[sub, :, 1] = 0.05 * np.abs(m[sub, :, 0])
+        t.putcol("DATA", m)
+    cross = check_model(spec, {})
+    assert not cross["ok"] and cross["full-sub"]["XX"]["phase_err_median_deg"] < 0.01
+    assert abs(cross["full-sub"]["XY"]["diff_rel_median"] - 0.05) < 0.01
