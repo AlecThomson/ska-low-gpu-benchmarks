@@ -83,26 +83,56 @@ def gain_errors(est: np.ndarray, truth: np.ndarray, ref: int = 0) -> dict:
     """Compare diagonal gains, gauge-fixed to a reference station.
 
     est, truth: (block, station, [chan,] 2, 2). Estimated solutions are averaged
-    over channels and over the blocks that map to each truth block. DP3 and
-    hyperdrive return the *inverse*-style or direct gains depending on settings;
-    both orientations are tried and the better is reported.
+    over channels and over the blocks that map to each truth block. Tools write
+    either the gains or their inverse, so both are tried and the closer is
+    reported (by the median complex error). The conjugated forms are compared
+    too, but only as a diagnostic (``orientations``): a tool whose solutions
+    match only when conjugated has a phase-sign bug, so they don't pass.
+    ``per_station`` gives the median amplitude and phase error of each station.
     """
     if est.ndim == 5:
         est = np.nanmean(est, axis=2)
     nb = min(len(est), len(truth))
     est, truth = est[:nb], truth[:nb]
-    best = None
-    for cand, label in ((est, "direct"), (_inv(est), "inverse")):
+    d_true = np.stack([truth[..., 0, 0], truth[..., 1, 1]], axis=-1)
+    r_true = d_true / d_true[:, ref : ref + 1]
+    results = {}
+    for label, cand in (
+        ("direct", est),
+        ("inverse", _inv(est)),
+        ("conjugate", np.conj(est)),
+        ("inverse-conjugate", np.conj(_inv(est))),
+    ):
         d_est = np.stack([cand[..., 0, 0], cand[..., 1, 1]], axis=-1)
-        d_true = np.stack([truth[..., 0, 0], truth[..., 1, 1]], axis=-1)
         r_est = d_est / d_est[:, ref : ref + 1]
-        r_true = d_true / d_true[:, ref : ref + 1]
-        amp_err = np.nanmedian(np.abs(np.abs(r_est) / np.abs(r_true) - 1))
-        ph_err = np.nanmedian(np.abs(np.angle(r_est / r_true, deg=True)))
-        res = {"orientation": label, "amp_err_median": float(amp_err), "phase_err_median_deg": float(ph_err)}
-        if best is None or res["amp_err_median"] < best["amp_err_median"]:
-            best = res
-    return best
+        with np.errstate(all="ignore"):
+            ratio = r_est / r_true
+            amp = np.abs(np.abs(ratio) - 1)
+            ph = np.abs(np.angle(ratio, deg=True))
+            cplx = np.abs(ratio - 1)
+        results[label] = {
+            "amp_err_median": float(np.nanmedian(amp)),
+            "phase_err_median_deg": float(np.nanmedian(ph)),
+            "complex_err_median": float(np.nanmedian(cplx)),
+            "per_station": [
+                [round(float(np.nanmedian(amp[:, i])), 4), round(float(np.nanmedian(ph[:, i])), 2)]
+                for i in range(amp.shape[1])
+            ],
+        }
+
+    def score(lbl):
+        v = results[lbl]["complex_err_median"]
+        return v if np.isfinite(v) else np.inf
+
+    label = min(("direct", "inverse"), key=score)
+    best_any = min(results, key=score)
+    out = {"orientation": label, **{k: v for k, v in results[label].items()}}
+    out["orientations"] = {
+        k: [round(v["amp_err_median"], 4), round(v["phase_err_median_deg"], 2)] for k, v in results.items()
+    }
+    if best_any != label and score(best_any) < 0.5 * score(label):
+        out["note"] = f"matches much better as {best_any}: a phase-sign (conjugation) difference"
+    return out
 
 
 def _inv(j: np.ndarray) -> np.ndarray:

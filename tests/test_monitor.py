@@ -171,3 +171,14 @@ def test_smoke_jobs_are_short(cfg, tmp_path, monkeypatch):
     for name in ("sksgpu-sim-S", "sksgpu-S-cpu", "sksgpu-S-gpu"):
         assert "#SBATCH --time=00:45:00" in (jobs / f"{name}.sbatch").read_text(), name
     assert "#SBATCH --time=00:15:00" in (jobs / "sksgpu-smoke-summary.sbatch").read_text()
+
+
+def test_failed_and_invalid_show_as_rerun_while_active():
+    specs = [_Spec("a", "calibrate", "cpu"), _Spec("b", "calibrate", "cpu"), _Spec("c", "calibrate", "cpu")]
+    latest = {
+        "a": {"run_id": "a", "status": "ok", "valid": False},
+        "b": {"run_id": "b", "status": "failed"},
+        "c": {"run_id": "c", "status": "ok", "valid": True},
+    }
+    assert dict(monitor.tally(specs, latest)[("calibrate", "cpu")]) == {"invalid": 1, "failed": 1, "valid": 1}
+    assert dict(monitor.tally(specs, latest, rerun=True)[("calibrate", "cpu")]) == {"re-run": 2, "valid": 1}

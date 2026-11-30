@@ -153,11 +153,16 @@ def verdict(rec: dict | None) -> str:
     return "valid" if v is True else ("invalid" if v is False else "ran")
 
 
-def tally(specs, latest: dict[str, dict]) -> dict[tuple[str, str], Counter]:
-    """(task, device) -> counts of valid / ran (no verdict) / invalid / failed / to run."""
+def tally(specs, latest: dict[str, dict], rerun: bool = False) -> dict[tuple[str, str], Counter]:
+    """(task, device) -> counts of valid / ran (no verdict) / invalid / failed / to run.
+    With ``rerun`` (jobs still active), failed and invalid runs count as "re-run":
+    they run again."""
     out: dict[tuple[str, str], Counter] = defaultdict(Counter)
     for s in specs:
-        out[(s.task, s.device)][verdict(latest.get(s.run_id))] += 1
+        v = verdict(latest.get(s.run_id))
+        if rerun and v in ("failed", "invalid"):
+            v = "re-run"
+        out[(s.task, s.device)][v] += 1
     return dict(out)
 
 

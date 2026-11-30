@@ -882,22 +882,20 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
         out.append("\nnow running:")
         out += running_lines
     specs, latest = current_results(cfg, tier)
-    counts = tally(specs, latest)
+    counts = tally(specs, latest, rerun=active)
+    cols = ["valid", "ran", "invalid", "failed", "re-run", "to run"] if active else [
+        "valid", "ran", "invalid", "failed", "to run"]  # fmt: skip
     out.append(f"\nruns ({len(specs)} planned):")
-    out.append(
-        f"  {'task':16s} {'dev':4s} {'valid':>6s} {'ran':>5s} {'invalid':>8s} {'failed':>7s} {'to run':>7s}"
-    )
+    out.append(f"  {'task':16s} {'dev':4s} " + " ".join(f"{c:>7s}" for c in cols))
     for (task, dev), c in sorted(counts.items()):
-        out.append(
-            f"  {task:16s} {dev:4s} {c['valid']:6d} {c['ran']:5d} {c['invalid']:8d} "
-            f"{c['failed']:7d} {c['to run']:7d}"
-        )
+        out.append(f"  {task:16s} {dev:4s} " + " ".join(f"{c[k]:7d}" for k in cols))
     bad = sorted(
         (r for r in latest.values() if verdict(r) in ("failed", "invalid")),
         key=lambda r: r.get("timestamp", ""),
     )
     if bad:
-        out.append(f"\nfailed or invalid ({len(bad)}; `sksgpu logs --tier {tier}` for their logs):")
+        again = ", being run again" if active else ""
+        out.append(f"\nfailed or invalid ({len(bad)}{again}; `sksgpu logs --tier {tier}` for their logs):")
         for r in bad[-8:]:
             first = ""
             if r.get("status") != "ok":

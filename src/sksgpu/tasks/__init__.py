@@ -75,3 +75,13 @@ def devices(selected: str | None) -> list[str]:
 
 
 __all__ = ["RunSpec", "base_params", "beam_names", "devices"]
+
+
+def dp3_beam_interval(cfg, point: dict) -> float:
+    """DP3's beam_interval: the shared cadence (beam_cadence.time_interval_s), but no
+    longer than the observation. DP3 evaluates the beam at the middle of each interval,
+    so an interval longer than the data would put it after the observation ends;
+    hyperdrive evaluates it at the middle of each timeblock (at most the whole data)."""
+    cadence = float((cfg.tools.get("beam_cadence") or {}).get("time_interval_s", 120))
+    duration = point.get("duration_s")
+    return min(cadence, float(duration)) if duration else cadence
