@@ -30,6 +30,7 @@ tiers:
       epsilon: 1.0e-4
       n_dir: 50
       beam_repeats: 1
+      beam_grid_size: 8           # EveryBeam's batched comparison (CPU run): 8x8 directions, not 64x64
     corruption:
       noise_rms_jy: 0.0           # overrides observation.yaml's corruption for this tier
     sweeps:

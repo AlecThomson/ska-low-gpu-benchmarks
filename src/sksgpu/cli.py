@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -223,7 +224,9 @@ def cmd_sky(cfg: Config, args) -> int:
     # The simulation sky's size: the source budget (small for the smoke tier).
     budget = int(sc.get("max_components_sim", 200000))
     if args.tier == "S":
-        budget = max([500, *sizes])
+        # The smoke test simulates exactly the calibration model, so a correct
+        # calibration recovers the simulated gains (no unmodelled flux).
+        budget = max(sizes or [10])
     src = sky_source(cfg, args)
     if src == "synthetic":
         sky = synthetic(budget, ra0, dec0, radius)
@@ -355,15 +358,19 @@ def cmd_sim(cfg: Config, args) -> int:
     )
     failures = 0
     corruption = tier_corruption(cfg, args.tier)
+    sky_file = sky_dir(cfg) / "sim.osm"
+    sky_sha = hashlib.sha1(sky_file.read_bytes()).hexdigest()[:12] if sky_file.exists() else None
     for name, ds in sorted(plan.datasets.items()):
         ms = dataset_path(cfg, name)
         done = ms.with_suffix(".done")
         if done.exists() and not args.force:
-            recorded = (json.loads(done.read_text() or "{}").get("corruption") or {}).get("noise_rms_jy")
-            if recorded is None or float(recorded) == float(corruption.get("noise_rms_jy", 0.0)):
+            rec = json.loads(done.read_text() or "{}")
+            noise = (rec.get("corruption") or {}).get("noise_rms_jy")
+            same_noise = noise is not None and float(noise) == float(corruption.get("noise_rms_jy", 0.0))
+            if same_noise and rec.get("sky_sha") == sky_sha:
                 log.info("dataset %s exists", name)
                 continue
-            log.info("dataset %s: corruption settings changed; simulating it again", name)
+            log.info("dataset %s: its sky or corruption settings changed; simulating it again", name)
         ms.parent.mkdir(parents=True, exist_ok=True)
         if ms.exists():
             shutil.rmtree(ms)
@@ -414,7 +421,11 @@ def cmd_sim(cfg: Config, args) -> int:
             continue
         info = corrupt_ms(ms, corruption, ms.with_suffix(".gains.npz"))
         log.info("corrupted %s: %s", name, info)
-        done.write_text(json.dumps({"dataset": ds.params(), "check": rep, "corruption": info}, default=str))
+        done.write_text(
+            json.dumps(
+                {"dataset": ds.params(), "check": rep, "corruption": info, "sky_sha": sky_sha}, default=str
+            )
+        )
     return 1 if failures else 0
 
 
@@ -461,6 +472,30 @@ def _parse_shard(text: str | None) -> tuple[int, int]:
     return int(i), int(n)
 
 
+def dataset_stamp(cfg: Config, name: str) -> str | None:
+    """A short hash of a dataset's .done record (its parameters, checks and
+    corruption): it changes whenever the dataset is simulated again."""
+    import hashlib
+
+    done = dataset_path(cfg, name).with_suffix(".done")
+    try:
+        return hashlib.sha1(done.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return None
+
+
+def dataset_stamps(cfg: Config, specs) -> dict[str, str | None]:
+    """run id -> current stamp of its dataset (runs without a dataset are left out)."""
+    cache: dict[str, str | None] = {}
+    out = {}
+    for s in specs:
+        if s.dataset:
+            if s.dataset not in cache:
+                cache[s.dataset] = dataset_stamp(cfg, s.dataset)
+            out[s.run_id] = cache[s.dataset]
+    return out
+
+
 def run_plan(
     cfg: Config, tier: str, tasks=None, device=None, shard_text=None, repeats=None, warmup=None, dry_run=False
 ) -> list[dict]:
@@ -488,7 +523,8 @@ def run_plan(
         dry_run=dry_run,
         timeout_s=(cfg.cluster.get("timeout_s_tiers") or {}).get(tier),
     )
-    done = set() if dry_run else done_run_ids(ctx.results_file, reps)
+    stamps = dataset_stamps(cfg, plan.specs)
+    done = set() if dry_run else done_run_ids(ctx.results_file, reps, stamps)
     stager = Stager(cfg.storage, dry_run=dry_run)
     records = []
     for dataset, specs in shard(group_by_dataset(plan.specs), idx, count):
@@ -504,7 +540,11 @@ def run_plan(
                     spec,
                     ctx,
                     placeholders(cfg, dataset, staged),
-                    meta={"axes": plan.axes.get(spec.run_id), "tier": tier},
+                    meta={
+                        "axes": plan.axes.get(spec.run_id),
+                        "tier": tier,
+                        "dataset_stamp": stamps.get(spec.run_id),
+                    },
                 )
         finally:
             if dataset:
@@ -722,11 +762,17 @@ def smoke_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
     from .analysis.aggregate import load_records
     from .planner import build_plan
 
-    wanted = {s.run_id for s in build_plan(cfg, tier).specs}
+    specs = build_plan(cfg, tier).specs
+    wanted = {s.run_id for s in specs}
+    stamps = dataset_stamps(cfg, specs)
     latest: dict[str, dict] = {}
     for r in sorted(load_records(results_dir(cfg, tier)), key=lambda r: r.get("timestamp", "")):
-        if r.get("run_id") in wanted and not r.get("warmup"):
-            latest[r["run_id"]] = r
+        rid = r.get("run_id")
+        if rid not in wanted or r.get("warmup"):
+            continue
+        if rid in stamps and r.get("dataset_stamp") != stamps[rid]:
+            continue  # measured on an older version of the dataset
+        latest[rid] = r
     rows = sorted(latest.values(), key=lambda r: (r["task"], r["tool"], r["device"]))
     lines = [f"  {'task':16s} {'tool':22s} {'dev':4s} {'status':7s} {'valid':6s} wall_s  params"]
     bad = 0

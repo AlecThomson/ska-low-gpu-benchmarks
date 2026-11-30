@@ -40,6 +40,8 @@ def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
             str(max(1, n_dir // 5)),
             "--repeats",
             str(int(point.get("beam_repeats", 5))),
+            "--grid-size",
+            str(int(point.get("beam_grid_size", 64))),
             "--json",
             "{out}/beam.json",
         ]

@@ -126,6 +126,10 @@ print('numpy', numpy.__version__, 'ducc0', ducc0.__version__)"
             # clusters HOME is mounted, here it isn't, so point it at /tmp.
             check "GPU modules" "" env CUPY_CACHE_DIR=/tmp/cupy \
                 python -c "import cupy, ska_sdp_func.grid_data; print('cupy', cupy.__version__)"
+            # cupy compiles kernels at run time and needs the CUDA headers for it.
+            check "CUDA headers for cupy" "cuda_runtime.h" ls /usr/local/cuda/include/cuda_runtime.h
+            check "cupy finds the CUDA headers" "/usr/local/cuda" env CUPY_CACHE_DIR=/tmp/cupy \
+                python -c "from cupy import _environment as e; print(e.get_cuda_path())"
         fi
         check "ska_benchmark.py" "feko-dir" python /opt/mwa_hyperbeam/benches/ska_benchmark.py --help
         check "EveryBeam package metadata" "^0\." python -c "from importlib.metadata import version; print(version('everybeam'))"

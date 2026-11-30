@@ -92,6 +92,22 @@ RUN register-libs \
 ENV PATH=/opt/venv/bin:${PATH}
 ARG TARGET
 ARG GPU
+# cupy compiles its kernels when they're first used (NVRTC), which needs the
+# CUDA headers; CUDA's runtime image has none. As in the astron image, add the
+# NVRTC, cudart and CCCL development packages for the image's CUDA version (the
+# CUDA images set CUDA_VERSION), and tell cupy where they are.
+ENV CUDA_PATH=/usr/local/cuda
+RUN if [[ "${GPU}" == cuda ]]; then \
+        test -n "${CUDA_VERSION:-}" \
+     && v="$(cut -d. -f1-2 <<<"${CUDA_VERSION}" | tr . -)" \
+     && apt-get update \
+     && apt-get install -y --no-install-recommends \
+            "cuda-nvrtc-dev-${v}" "cuda-cudart-dev-${v}" "cuda-cccl-${v}" \
+     && apt-get clean \
+     && rm -rf /var/lib/apt/lists/* \
+     && ldconfig \
+     && test -f /usr/local/cuda/include/cuda_runtime.h; \
+    fi
 ARG MARCH
 ARG CUDA_ARCH
 ARG NUMPY

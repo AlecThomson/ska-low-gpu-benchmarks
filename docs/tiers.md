@@ -31,7 +31,7 @@ and 0.849 s for every AA2 variant.
 ## S: smoke test
 
 Reference: `smoke` array, 282 kHz bandwidth, 27.2 s, 10 sources, analytic beam,
-256-pixel image, no noise. 49 runs.
+256-pixel image, no noise, and the simulated sky is exactly the calibration model. 49 runs.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Size |
 |---|---|---|---|---|---|---|
@@ -44,8 +44,10 @@ much longer than AA2's.
 Sweeps: every tool, device and beam model once: `eep-sph` on `smoke_nosub` (it
 can't run on substations, see
 [methodology](methodology.md#beam-models-and-substations)), the other beams on
-both arrays. The data are noiseless, so calibration has to recover the
-simulated gains to within 5% and 5°. The beam benchmark uses 50 directions and
+both arrays. The data are noiseless and the simulated sky is the calibration
+model, so calibrating with the simulation's beam (`analytic`) has to recover the
+simulated gains to within 5% and 5°; runs with other beams record their errors
+without a pass/fail (the gains absorb the beam difference). The beam benchmark uses 50 directions and
 one repeat.
 
 ## M: main benchmark
