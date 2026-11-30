@@ -59,6 +59,10 @@ def test_plan_smoke_tier(cfg, env_dirs):
     for sp in dp3:
         want = "diagonal" if sp.device == "gpu" else "fulljones"
         assert f"ddecal.mode={want}" in sp.argv and sp.params["solve_mode"] == want
+    # hyperdrive's cpu image has no CUDA, and then no --cpu flag (clap rejects it).
+    hd = [sp for sp in plan.specs if sp.tool.startswith("hyperdrive")]
+    assert {sp.device for sp in hd} == {"cpu", "gpu"}
+    assert not [sp for sp in hd if "--cpu" in sp.argv]
 
 
 def test_execute_records_and_resume(tmp_path, cfg):
