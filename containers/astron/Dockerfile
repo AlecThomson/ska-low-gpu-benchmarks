@@ -76,10 +76,11 @@ ARG WSCLEAN
 ARG REVISION
 # IDG compiles its CUDA kernels when it runs, with NVRTC, which loads
 # libnvrtc-builtins.so: that isn't in CUDA's runtime image, so add the NVRTC
-# package matching the image's CUDA version (cuda-cudart-12-6 -> cuda-nvrtc-12-6).
+# package matching the image's CUDA version (CUDA_VERSION 12.6.3 -> cuda-nvrtc-12-6;
+# the CUDA images set CUDA_VERSION).
 RUN if [[ "${GPU}" == cuda ]]; then \
-        nvrtc=$(dpkg-query -W -f='${Package}\n' 'cuda-cudart-1[0-9]-*' | head -n 1 | sed 's/cudart/nvrtc/') \
-     && test -n "${nvrtc}" \
+        test -n "${CUDA_VERSION:-}" \
+     && nvrtc="cuda-nvrtc-$(cut -d. -f1-2 <<<"${CUDA_VERSION}" | tr . -)" \
      && apt-get update \
      && apt-get install -y --no-install-recommends "${nvrtc}" \
      && apt-get clean \
