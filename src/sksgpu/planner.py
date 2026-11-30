@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from .datasets import Dataset, resolve_dataset
 from .runner import RunSpec
-from .tasks import beam, calibrate, imaging, io_baseline, kernels, predict
+from .tasks import beam, calibrate, imaging, io_baseline, kernels, modelcheck, predict
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,8 @@ TASKS = {
         ("array", "bandwidth_hz", "duration_s", "image_size", "pixel_scale_arcsec", "epsilon"),
     ),
     "io": (io_baseline.specs, ("array", "bandwidth_hz", "duration_s")),
+    # Tier S only: DP3's predicted sky against the simulation, per baseline type.
+    "model": (modelcheck.specs, ("array", "bandwidth_hz", "duration_s", "n_src", "beam")),
 }
 
 
