@@ -29,6 +29,14 @@ from . import (
 TASK = "calibrate"
 
 
+def gains_gate(cfg, point) -> bool:
+    """Whether the gains can be judged against the truth: only when calibrating with
+    the beam the simulation used (OSKAR's analytic dipole, `calibration.validate_beams`).
+    With another beam, or none, the solved gains absorb the beam difference."""
+    beams = (cfg.tools.get("calibration") or {}).get("validate_beams") or ["analytic"]
+    return point["beam"] in beams
+
+
 def _dp3(cfg, point, ds, device: str) -> RunSpec:
     cal = cfg.tools.get("calibration") or {}
     beam = point["beam"]
@@ -90,6 +98,7 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
             "format": "h5parm",
             "solutions": "{out}/sols.h5",
             "truth": "{gains_truth}",
+            "gate": gains_gate(cfg, point),
         },
     )
 
@@ -159,6 +168,7 @@ def _hyperdrive(cfg, point, ds, device: str, variant: str, everybeam: bool) -> R
             "format": "hyperdrive",
             "solutions": "{out}/sols.fits",
             "truth": "{gains_truth}",
+            "gate": gains_gate(cfg, point),
         },
     )
 

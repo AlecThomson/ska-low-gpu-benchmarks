@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 TASKS = {
     "calibrate": (calibrate.specs, ("array", "bandwidth_hz", "duration_s", "n_src", "beam")),
     "predict": (predict.specs, ("array", "bandwidth_hz", "duration_s", "n_src", "beam")),
-    "beam": (beam.specs, ("n_dir", "bandwidth_hz", "beam_repeats")),
+    "beam": (beam.specs, ("n_dir", "bandwidth_hz", "beam_repeats", "beam_grid_size")),
     "imaging": (
         imaging.specs,
         (

@@ -119,6 +119,10 @@ def check_gains(spec: dict, values: dict) -> dict:
     truth = np.load(truth_path)["gains"]
     est = read_dp3_h5parm(path) if spec.get("format") == "h5parm" else read_hyperdrive_solutions(path)
     err = gain_errors(est, truth)
+    if not spec.get("gate", True):
+        # Calibrated with a different beam from the simulation's: the gains
+        # absorb the difference, so the errors are recorded but not judged.
+        return {"ok": None, **err}
     ok = err["amp_err_median"] <= spec.get("max_amp_err", 0.05) and err["phase_err_median_deg"] <= spec.get(
         "max_phase_err_deg", 5.0
     )

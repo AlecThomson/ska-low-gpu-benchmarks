@@ -337,8 +337,13 @@ class RunContext:
     timeout_s: float | None = None  # per-run timeout (default: cluster.timeout_s)
 
 
-def done_run_ids(results_file: Path, repeats: int) -> set[str]:
-    """Run ids already measured successfully ``repeats`` times (for resuming)."""
+def done_run_ids(results_file: Path, repeats: int, stamps: dict[str, str | None] | None = None) -> set[str]:
+    """Run ids already measured successfully ``repeats`` times (for resuming).
+
+    ``stamps`` maps run ids to the current version of their dataset: a result
+    counts only if it was measured on that version, so re-simulated data (e.g.
+    with other corruption settings) are run again."""
+    stamps = stamps or {}
     counts: dict[str, int] = {}
     files = [results_file] if results_file.is_file() else []
     files += [f for f in results_file.parent.glob("*.jsonl") if f != results_file]
@@ -346,8 +351,11 @@ def done_run_ids(results_file: Path, repeats: int) -> set[str]:
         for line in f.read_text().splitlines():
             with contextlib.suppress(ValueError):
                 r = json.loads(line)
+                rid = r.get("run_id")
+                if rid in stamps and r.get("dataset_stamp") != stamps[rid]:
+                    continue
                 if r.get("status") == "ok" and not r.get("warmup"):
-                    counts[r["run_id"]] = counts.get(r["run_id"], 0) + 1
+                    counts[rid] = counts.get(rid, 0) + 1
     return {k for k, v in counts.items() if v >= repeats}
 
 
@@ -559,7 +567,8 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
         if not is_warmup and i == total - 1 and code == 0 and spec.validate:
             try:
                 rec["validation"] = validate.run(spec.validate, values)
-                rec["valid"] = bool(rec["validation"].get("ok"))
+                ok = rec["validation"].get("ok")
+                rec["valid"] = None if ok is None else bool(ok)  # None: measured, not a pass/fail gate
             except Exception as exc:  # noqa: BLE001 - recorded, never fatal
                 rec["validation"] = {"ok": False, "error": repr(exc)}
                 rec["valid"] = False

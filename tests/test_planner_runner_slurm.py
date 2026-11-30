@@ -223,6 +223,7 @@ def test_smoke_table_counts_only_the_latest_current_runs(cfg, env_dirs, monkeypa
     monkeypatch.setattr(cli, "results_dir", lambda c, t: tmp_path)
     specs = build_plan(cfg, "S").specs
     a, b = specs[0], specs[1]
+    monkeypatch.setattr(cli, "dataset_stamps", lambda c, s: {})
 
     def rec(spec, status, ts):
         return {
@@ -249,3 +250,40 @@ def test_smoke_table_counts_only_the_latest_current_runs(cfg, env_dirs, monkeypa
     assert rows_text.count(" ok ") == 2 and " failed " not in rows_text
     assert bad == len(specs) - 2  # only the runs not done count against it
     assert f"{len(specs) - 2} not run" in text
+
+
+def test_results_on_older_data_are_not_done(tmp_path):
+    f = tmp_path / "r.jsonl"
+    recs = [
+        {"run_id": "a", "status": "ok", "warmup": False, "dataset_stamp": "old"},
+        {"run_id": "b", "status": "ok", "warmup": False, "dataset_stamp": "new"},
+        {"run_id": "c", "status": "ok", "warmup": False},  # no dataset
+    ]
+    f.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    assert done_run_ids(f, 1, {"a": "new", "b": "new"}) == {"b", "c"}
+    assert done_run_ids(f, 1) == {"a", "b", "c"}
+
+
+def test_gains_are_judged_only_with_the_simulation_beam(cfg, tmp_path, monkeypatch):
+    import numpy as np
+
+    from sksgpu import validate
+    from sksgpu.tasks.calibrate import gains_gate
+
+    assert gains_gate(cfg, {"beam": "analytic"}) and not gains_gate(cfg, {"beam": "eep-grid"})
+    truth = np.tile(np.eye(2, dtype=complex), (1, 3, 1, 1))
+    truth[0, 1] *= 1.2 * np.exp(0.3j)
+    est = truth.copy()
+    est[0, 1:] *= 2.0  # every station but the reference is wrong by a factor 2
+    np.savez(tmp_path / "truth.npz", gains=truth)
+    (tmp_path / "sols.fits").write_bytes(b"x")
+    monkeypatch.setattr(validate, "read_hyperdrive_solutions", lambda p: est)
+    spec = {
+        "format": "hyperdrive",
+        "solutions": str(tmp_path / "sols.fits"),
+        "truth": str(tmp_path / "truth.npz"),
+    }
+    judged = validate.check_gains({**spec, "gate": True}, {})
+    recorded = validate.check_gains({**spec, "gate": False}, {})
+    assert judged["ok"] is False and recorded["ok"] is None
+    assert recorded["amp_err_median"] == judged["amp_err_median"] > 0

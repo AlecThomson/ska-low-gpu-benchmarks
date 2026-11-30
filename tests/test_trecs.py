@@ -255,7 +255,8 @@ def test_sky_command_with_trecs(cfg, env_dirs, tmp_path):
     out = Path(c.storage["archive"]) / "skymodels"
     meta = json.loads((out / "skymodel_meta.json").read_text())
     assert meta["sky_source"] == "trecs" and meta["trecs_components"] == 5000
-    assert (out / "sim.osm").exists() and meta["n_sim"] >= 500
+    # The smoke tier simulates exactly its calibration model (the brightest 10).
+    assert (out / "sim.osm").exists() and meta["n_sim"] == 10
 
 
 def test_fetch_falls_back_across_mirrors(server, tmp_path, no_sleep):
