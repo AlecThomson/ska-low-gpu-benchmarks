@@ -20,8 +20,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
 from .config import Config, ConfigError, as_bool, optional_env, unexpanded_vars
@@ -589,6 +593,18 @@ def cmd_submit(cfg: Config, args) -> int:
     sky = f" --sky {sky_source(cfg, args)}"
     steps = ["sim", "arrays"] if args.step == "all" else [args.step]
     dependency = f"afterok:{args.after}" if args.after else None
+    submitted: list[dict] = []
+    small_time = cfg.cluster.get("time_small") if tier == "S" else None
+
+    def send(job, script_name: str) -> str | None:
+        """Write and submit one job; remember it for `sksgpu status`."""
+        if small_time and not job.name.startswith("sksgpu-summary"):
+            job.time = small_time  # tier S: short jobs reserve little of the QOS's CPU-minutes
+        script = slurm.write_script(jobs_dir / script_name, slurm.render_job(cfg, job, code_dir, env_setup))
+        job_id = slurm.sbatch(script, args.dry_run)
+        submitted.append({"id": job_id, "name": job.name, "array": job.array, "dependency": job.dependency})
+        return job_id
+
     for step in steps:
         if step == "smoke":
             # The real tiers' path, small: simulate, then CPU and GPU arrays at once
@@ -597,12 +613,7 @@ def cmd_submit(cfg: Config, args) -> int:
             cmd = " && ".join([f"{exe} arrays --tier S", f"{exe} sky --tier S{sky}", f"{exe} sim --tier S"])
             job = slurm.single_job(cfg, "sim", "gpu", cmd, jobs_dir, tier="S")
             job.dependency = dependency
-            sim_id = slurm.sbatch(
-                slurm.write_script(
-                    jobs_dir / "sksgpu-sim-S.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
-                ),
-                args.dry_run,
-            )
+            sim_id = send(job, "sksgpu-sim-S.sbatch")
             after_sim = f"afterok:{sim_id or '<sim job id>'}"
             array_ids = []
             for dev in devices:
@@ -618,18 +629,10 @@ def cmd_submit(cfg: Config, args) -> int:
                     shards=int(cfg.cluster.get("shards_small", 4)),
                 )
                 job.dependency = after_sim
-                script = slurm.write_script(
-                    jobs_dir / f"sksgpu-S-{dev}.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
-                )
-                array_ids.append(slurm.sbatch(script, args.dry_run) or f"<{dev} array id>")
+                array_ids.append(send(job, f"sksgpu-S-{dev}.sbatch") or f"<{dev} array id>")
             job = slurm.single_job(cfg, "summary", "cpu", f"{exe} smoke --summary", jobs_dir, tier="S")
             job.dependency = "afterany:" + ":".join(array_ids)
-            slurm.sbatch(
-                slurm.write_script(
-                    jobs_dir / "sksgpu-smoke-summary.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
-                ),
-                args.dry_run,
-            )
+            send(job, "sksgpu-smoke-summary.sbatch")
             print(f"the pass/fail table: {results_dir(cfg, 'S') / 'smoke.md'} (and the summary job's log)")
         elif step == "sim":
             # Telescope and sky models are cheap and idempotent, so the job builds them too.
@@ -638,10 +641,7 @@ def cmd_submit(cfg: Config, args) -> int:
             )
             job = slurm.single_job(cfg, "sim", "gpu", cmd, jobs_dir, tier=tier)
             job.dependency = dependency
-            script = slurm.write_script(
-                jobs_dir / f"sksgpu-sim-{tier}.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
-            )
-            job_id = slurm.sbatch(script, args.dry_run)
+            job_id = send(job, f"sksgpu-sim-{tier}.sbatch")
             dependency = (
                 f"afterok:{job_id}" if job_id else ("afterok:<sim job id>" if args.dry_run else dependency)
             )
@@ -649,12 +649,22 @@ def cmd_submit(cfg: Config, args) -> int:
             for dev in devices:
                 job = slurm.array_job(cfg, tier, dev, jobs_dir, tasks=args.task, sksgpu=exe)
                 job.dependency = dependency
-                script = slurm.write_script(
-                    jobs_dir / f"sksgpu-{tier}-{dev}.sbatch", slurm.render_job(cfg, job, code_dir, env_setup)
-                )
-                slurm.sbatch(script, args.dry_run)
+                send(job, f"sksgpu-{tier}-{dev}.sbatch")
+    if not args.dry_run:
+        from .monitor import record_submission
+
+        record_submission(jobs_dir, args.step, submitted, git_commit())
     print(f"job scripts and logs: {jobs_dir}")
+    print(f"follow it with: sksgpu status --tier {tier} --watch")
     return 0
+
+
+def git_commit() -> str | None:
+    try:
+        out = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True)
+        return out.stdout.strip() or None
+    except OSError:
+        return None
 
 
 def cmd_probe(cfg: Config, args) -> int:
@@ -713,17 +723,49 @@ def cmd_probe(cfg: Config, args) -> int:
 
 
 def cmd_collect(cfg: Config, args) -> int:
+    """Gather a tier's outputs in the repo's results/<tier>: the result records, the
+    tables (smoke.md, status.md), what was submitted, each run's small output files,
+    and the end of every failed run's log. --bundle also packs them in one tarball
+    (results, tables and logs only: no datasets, no catalogue)."""
+    import tarfile
+
+    from .monitor import failure_text, verdict
+
     src = results_dir(cfg, args.tier)
     dst = REPO / "results" / args.tier
-    if src.resolve() == dst.resolve():
-        print("results already in the repo")
-        return 0
     dst.mkdir(parents=True, exist_ok=True)
-    n = 0
-    for f in src.glob("*.jsonl"):
-        shutil.copy2(f, dst / f.name)
-        n += 1
-    print(f"copied {n} result files to {dst}")
+    same = src.resolve() == dst.resolve()
+    copied = 0
+    if not same:
+        for f in [*src.glob("*.jsonl"), *(src / p for p in ("smoke.md", "status.md"))]:
+            if f.is_file():
+                shutil.copy2(f, dst / f.name)
+                copied += 1
+    sub = src / "jobs" / "submitted.jsonl"
+    if sub.is_file():
+        shutil.copy2(sub, dst / "submitted.jsonl")
+        copied += 1
+    # Each run's kept small outputs (JSON written by the tools, validation inputs).
+    runs = dst / "runs"
+    for f in (src / "logs").glob("*/*.json"):
+        if f.stat().st_size < 10_000_000:
+            (runs / f.parent.name).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, runs / f.parent.name / f.name)
+            copied += 1
+    status, _ = status_text(cfg, args.tier)
+    (dst / "status.md").write_text("```\n" + status + "```\n")
+    _, latest = current_results(cfg, args.tier)
+    bad = [r for r in latest.values() if verdict(r) in ("failed", "invalid")]
+    (dst / "failed_runs.txt").write_text("\n\n".join(failure_text(r, 40) for r in bad) + "\n")
+    print(f"gathered {copied} files, the status table and {len(bad)} failed-run logs in {dst}")
+    if args.bundle:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        tar = REPO / "results" / f"{args.tier}-{stamp}.tar.gz"
+        with tarfile.open(tar, "w:gz") as t:
+            for f in sorted(dst.rglob("*")):
+                if f.is_file() and f.suffix in (".jsonl", ".json", ".md", ".txt", ".csv", ".png", ".html"):
+                    t.add(f, arcname=f"{args.tier}/{f.relative_to(dst)}")
+        print(f"bundle: {tar} ({tar.stat().st_size / 1e6:.1f} MB)")
     return 0
 
 
@@ -756,23 +798,20 @@ def cpu_target_mismatch(cfg: Config) -> str | None:
     return None
 
 
-def smoke_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
-    """The pass/fail table of the latest result of every run in the tier's current plan
-    (older records, and runs no longer in the plan, are left out). Returns (text, bad)."""
+def current_results(cfg: Config, tier: str):
+    """The tier's plan, and the newest result of each planned run on current data."""
     from .analysis.aggregate import load_records
+    from .monitor import latest_results
     from .planner import build_plan
 
     specs = build_plan(cfg, tier).specs
-    wanted = {s.run_id for s in specs}
-    stamps = dataset_stamps(cfg, specs)
-    latest: dict[str, dict] = {}
-    for r in sorted(load_records(results_dir(cfg, tier)), key=lambda r: r.get("timestamp", "")):
-        rid = r.get("run_id")
-        if rid not in wanted or r.get("warmup"):
-            continue
-        if rid in stamps and r.get("dataset_stamp") != stamps[rid]:
-            continue  # measured on an older version of the dataset
-        latest[rid] = r
+    return specs, latest_results(specs, dataset_stamps(cfg, specs), load_records(results_dir(cfg, tier)))
+
+
+def results_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
+    """The pass/fail table of the latest result of every run in the tier's current plan
+    (older records, and runs no longer in the plan, are left out). Returns (text, bad)."""
+    specs, latest = current_results(cfg, tier)
     rows = sorted(latest.values(), key=lambda r: (r["task"], r["tool"], r["device"]))
     lines = [f"  {'task':16s} {'tool':22s} {'dev':4s} {'status':7s} {'valid':6s} wall_s  params"]
     bad = 0
@@ -785,13 +824,133 @@ def smoke_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
             f"  {r['task']:16s} {r['tool']:22s} {r['device']:4s} {r['status']:7s} "
             f"{str(valid):6s} {r['wall_s']:6.1f}  {short}"
         )
-    missing = len(wanted) - len(rows)
+    missing = len(specs) - len(rows)
     lines.append(
         f"\n{len(rows)} runs, {bad} failed or invalid"
         + (f", {missing} not run" if missing else "")
         + f". Logs: {results_dir(cfg, tier) / 'logs'}"
     )
     return "\n".join(lines), bad + missing
+
+
+smoke_table = results_table  # the smoke test's table is the tier-S results table
+
+
+def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tuple[str, bool]:
+    """The `sksgpu status` screen, and whether any of the jobs is still pending or running."""
+    from .monitor import (
+        fmt_duration,
+        job_summary,
+        label,
+        last_submission,
+        now_running,
+        slurm_jobs,
+        tally,
+        time_left_s,
+        verdict,
+    )
+
+    jobs_dir = results_dir(cfg, tier) / "jobs"
+    sub = last_submission(jobs_dir) or {}
+    jobs = [{"id": i, "name": "", "array": None} for i in job_ids] if job_ids else sub.get("jobs") or []
+    acct, reasons = slurm_jobs([str(j["id"]) for j in jobs])
+    out = [f"tier {tier}  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]
+    active, workers, running_lines = False, 0, []
+    if jobs:
+        when = f" (submitted {sub['time'][:16].replace('T', ' ')} UTC)" if sub and not job_ids else ""
+        out.append(f"\nSlurm jobs{when}:")
+        for j in jobs:
+            jid = str(j["id"])
+            rows = acct.get(jid, [])
+            name = j.get("name") or (rows[0]["name"] if rows else "")
+            line, is_active = job_summary(rows, reasons, jid)
+            active |= is_active
+            out.append(f"  {jid:>10s}  {name:24s} {line}")
+            for r in rows:
+                if r["state"] == "RUNNING":
+                    workers += 1
+                    now = now_running(jobs_dir, jid, r["task"])
+                    if now:
+                        running_lines.append(
+                            f"  {name}{'_' + r['task'] if r['task'] else ''}: {now[0]}"
+                            f"  ({fmt_duration(now[1])})"
+                        )
+    else:
+        out.append("\nno submission recorded here (pass --jobs ID,ID to follow jobs by id)")
+    if running_lines:
+        out.append("\nnow running:")
+        out += running_lines
+    specs, latest = current_results(cfg, tier)
+    counts = tally(specs, latest)
+    out.append(f"\nruns ({len(specs)} planned):")
+    out.append(
+        f"  {'task':16s} {'dev':4s} {'valid':>6s} {'ran':>5s} {'invalid':>8s} {'failed':>7s} {'to run':>7s}"
+    )
+    for (task, dev), c in sorted(counts.items()):
+        out.append(
+            f"  {task:16s} {dev:4s} {c['valid']:6d} {c['ran']:5d} {c['invalid']:8d} "
+            f"{c['failed']:7d} {c['to run']:7d}"
+        )
+    bad = sorted(
+        (r for r in latest.values() if verdict(r) in ("failed", "invalid")),
+        key=lambda r: r.get("timestamp", ""),
+    )
+    if bad:
+        out.append(f"\nfailed or invalid ({len(bad)}; `sksgpu logs --tier {tier}` for their logs):")
+        for r in bad[-8:]:
+            first = ""
+            if r.get("status") != "ok":
+                tail = [ln for ln in (r.get("error_tail") or "").splitlines() if ln.strip()]
+                errs = [ln for ln in tail if re.search(r"error|exception|failed|what\(\)", ln, re.I)]
+                first = (errs or tail or [""])[-1].strip()[:100]
+            else:
+                v = r.get("validation") or {}
+                first = f"amp err {v.get('amp_err_median')}, phase err {v.get('phase_err_median_deg')}"
+            out.append(f"  {r['run_id']}  {label(r)}  exit={r.get('exit_code')}  {first}")
+    left = time_left_s(specs, latest, workers) if active else None
+    if left is not None and workers:
+        out.append(
+            f"\nrough time left: {fmt_duration(left)} ({workers} tasks running; median run times so far)"
+        )
+    return "\n".join(out) + "\n", active
+
+
+def cmd_status(cfg: Config, args) -> int:
+    """Where a tier's jobs and runs stand; --watch refreshes until the jobs are done."""
+    ids = [i for i in (args.jobs or "").replace(" ", ",").split(",") if i] or None
+    while True:
+        text, active = status_text(cfg, args.tier, ids)
+        if args.watch:
+            print("\033[H\033[2J", end="")
+        print(text, flush=True)
+        if not args.watch or not active:
+            break
+        time.sleep(max(10, int(args.watch)))
+    with contextlib.suppress(OSError):
+        (results_dir(cfg, args.tier) / "status.md").write_text("```\n" + text + "```\n")
+    return 0
+
+
+def cmd_logs(cfg: Config, args) -> int:
+    """The end of each failed or invalid run's log (or the given runs'), cleaned up."""
+    from .monitor import failure_text, verdict
+
+    specs, latest = current_results(cfg, args.tier)
+    if args.run_ids:
+        recs = [latest[r] for r in args.run_ids if r in latest]
+        missing = [r for r in args.run_ids if r not in latest]
+        if missing:
+            print(f"no current result for: {', '.join(missing)}")
+    else:
+        recs = sorted(
+            (r for r in latest.values() if verdict(r) in ("failed", "invalid")),
+            key=lambda r: (r["task"], r["tool"], r["device"]),
+        )
+    if not recs:
+        print("no failed or invalid runs")
+    for r in recs:
+        print(failure_text(r, args.lines) + "\n")
+    return 0
 
 
 def cmd_smoke(cfg: Config, args) -> int:
@@ -836,7 +995,7 @@ def cmd_smoke(cfg: Config, args) -> int:
         step("run", lambda: (run_plan(cfg, tier, device=device, repeats=1, warmup=0), 0)[1])
     step("report", lambda: cmd_report(cfg, argparse.Namespace(tier=tier, results=None, output=None)))
 
-    table, bad = smoke_table(cfg, tier)
+    table, bad = results_table(cfg, tier)
     text = "=== smoke test ===\n" + "".join(f"  {n:10s} {'ok' if rc == 0 else rc}\n" for n, rc in steps)
     text += "\n" + table + "\n"
     print("\n" + text)
@@ -964,7 +1123,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--dry-run", action="store_true")
     sp.set_defaults(func=cmd_probe)
 
-    tiered("collect", cmd_collect, "copy result JSONL from scratch into the repo")
+    sp = tiered("collect", cmd_collect, "gather a tier's results, tables and failure logs in the repo")
+    sp.add_argument("--bundle", action="store_true", help="also pack them in results/<tier>-<date>.tar.gz")
+
+    sp = tiered("status", cmd_status, "where a tier's jobs and runs stand")
+    sp.add_argument(
+        "--watch", nargs="?", const=60, type=int, metavar="SECONDS",
+        help="refresh every SECONDS (default 60) until the jobs are done",
+    )  # fmt: skip
+    sp.add_argument("--jobs", help="follow these job ids (comma-separated) instead of the last submission")
+
+    sp = tiered("logs", cmd_logs, "the end of each failed or invalid run's log")
+    sp.add_argument("run_ids", nargs="*", help="these runs instead (any status)")
+    sp.add_argument("-n", "--lines", type=int, default=20, help="lines of each log (default 20)")
 
     sp = tiered("report", cmd_report, "aggregate, fit, project and write the report")
     sp.add_argument("--results", help="results directory (default: storage.results/<tier>)")

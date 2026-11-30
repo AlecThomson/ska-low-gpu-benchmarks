@@ -104,6 +104,9 @@ cluster:
   qos_small: ${SKSGPU_SLURM_QOS_SMALL:-}  # QOS for the smoke test, sim/arrays of tier S, probes (empty: default)
   shards: 8                   # job-array size per device
   shards_small: 4             # job-array size per device for the smoke test
+  # Time limit of the smoke test's jobs: the QOS counts CPUs x time limit, so
+  # short jobs let all its array tasks run at once (and fit short partitions).
+  time_small: "00:45:00"
   modules: ${SKSGPU_MODULES:-}   # `module load`ed in every job (space-separated), e.g. apptainer
   timeout_s: 21600            # per-run timeout inside a job
   timeout_s_tiers: {S: 900}   # shorter per-run timeouts by tier (the smoke test)
