@@ -89,7 +89,13 @@ def test_tally_counts_only_current_results_and_estimates_time_left():
     counts = monitor.tally(specs, latest)
     assert dict(counts[("calibrate", "cpu")]) == {"valid": 1, "invalid": 1, "failed": 1, "to run": 1}
     assert dict(counts[("kernel", "gpu")]) == {"ran": 1}
-    assert monitor.time_left_s(specs, latest, workers=2) == 10 / 2  # median(10, 30, 1) for r3, 2 workers
+    # Left: r3 (no current result), r1 (invalid) and r2 (failed) run again: 3 x median(10, 30) of
+    # the passed calibrate cpu runs, over 2 workers.
+    assert [s.run_id for s in monitor.runs_left(specs, latest)] == ["r1", "r2", "r3"]
+    assert monitor.time_left_s(specs, latest, workers=2) == 3 * 20 / 2
+    # A kind with no passed run yet borrows the median of all passed runs.
+    specs.append(_Spec("new", "beam", "cpu"))
+    assert monitor.time_left_s(specs, latest, workers=1) == 3 * 20 + monitor.statistics.median([10, 30, 3])
 
 
 def test_submission_record_roundtrip(tmp_path):
