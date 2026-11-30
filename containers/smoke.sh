@@ -102,7 +102,8 @@ case "${name}" in
         check "wsclean has EveryBeam" "EveryBeam is available" wsclean --version
         # IDG's GPU kernels are compiled at run time by NVRTC, which loads this.
         if run test -d /usr/local/cuda; then
-            check "NVRTC builtins (IDG on GPU)" "libnvrtc-builtins" sh -c 'ldconfig -p | grep libnvrtc-builtins'
+            check "NVRTC builtins (IDG on GPU)" "libnvrtc-builtins.so " sh -c 'ldconfig -p | grep libnvrtc-builtins'
+            check "CUDA headers for NVRTC (IDG on GPU)" "cuda_runtime.h" ls /usr/local/cuda/include/cuda_runtime.h
         fi
         check "aoflagger" "AOFlagger" aoflagger --version
         ;;

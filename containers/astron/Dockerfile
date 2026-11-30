@@ -74,19 +74,23 @@ ARG IDG
 ARG DP3
 ARG WSCLEAN
 ARG REVISION
-# IDG compiles its CUDA kernels when it runs, with NVRTC, which loads
-# libnvrtc-builtins.so: that isn't in CUDA's runtime image, so add the NVRTC
-# package matching the image's CUDA version (CUDA_VERSION 12.6.3 -> cuda-nvrtc-12-6;
-# the CUDA images set CUDA_VERSION).
+# IDG compiles its CUDA kernels when it runs, through cudawrappers' NVRTC
+# wrapper, which dlopen()s "libnvrtc-builtins.so" (the unversioned name, from the
+# -dev package) and passes NVRTC the toolkit's include directory for the
+# kernels' headers. CUDA's runtime image has neither, so add the NVRTC, cudart
+# and CCCL development packages matching the image's CUDA version (the CUDA
+# images set CUDA_VERSION, e.g. 12.6.3 -> 12-6).
 RUN if [[ "${GPU}" == cuda ]]; then \
         test -n "${CUDA_VERSION:-}" \
-     && nvrtc="cuda-nvrtc-$(cut -d. -f1-2 <<<"${CUDA_VERSION}" | tr . -)" \
+     && v="$(cut -d. -f1-2 <<<"${CUDA_VERSION}" | tr . -)" \
      && apt-get update \
-     && apt-get install -y --no-install-recommends "${nvrtc}" \
+     && apt-get install -y --no-install-recommends \
+            "cuda-nvrtc-dev-${v}" "cuda-cudart-dev-${v}" "cuda-cccl-${v}" \
      && apt-get clean \
      && rm -rf /var/lib/apt/lists/* \
      && ldconfig \
-     && ldconfig -p | grep -q libnvrtc-builtins; \
+     && ldconfig -p | grep -q 'libnvrtc-builtins.so ' \
+     && test -f /usr/local/cuda/include/cuda_runtime.h; \
     fi
 # The build record every benchmark row includes (sksgpu.runner).
 RUN build-record astron AOFLAGGER IDG DP3 WSCLEAN
