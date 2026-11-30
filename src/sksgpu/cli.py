@@ -844,6 +844,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
         label,
         last_submission,
         now_running,
+        runs_left,
         slurm_jobs,
         tally,
         time_left_s,
@@ -868,7 +869,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
             out.append(f"  {jid:>10s}  {name:24s} {line}")
             for r in rows:
                 if r["state"] == "RUNNING":
-                    workers += 1
+                    workers += 1 if r["task"] else 0  # array tasks run the benchmarks
                     now = now_running(jobs_dir, jid, r["task"])
                     if now:
                         running_lines.append(
@@ -907,10 +908,15 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
                 v = r.get("validation") or {}
                 first = f"amp err {v.get('amp_err_median')}, phase err {v.get('phase_err_median_deg')}"
             out.append(f"  {r['run_id']}  {label(r)}  exit={r.get('exit_code')}  {first}")
-    left = time_left_s(specs, latest, workers) if active else None
-    if left is not None and workers:
+    # Workers: the array tasks running, or, before any start, those submitted.
+    planned = sum(int(j.get("array") or 0) for j in jobs)
+    n_workers = workers or planned or 1
+    left = time_left_s(specs, latest, n_workers) if active else None
+    if left is not None:
+        n_left = len(runs_left(specs, latest))
+        how = f"{workers} tasks running" if workers else f"{n_workers} tasks once they start"
         out.append(
-            f"\nrough time left: {fmt_duration(left)} ({workers} tasks running; median run times so far)"
+            f"\nrough time left: {fmt_duration(left)} for {n_left} runs ({how}; median run times so far)"
         )
     return "\n".join(out) + "\n", active
 

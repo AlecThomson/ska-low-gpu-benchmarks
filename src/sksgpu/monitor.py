@@ -161,22 +161,30 @@ def tally(specs, latest: dict[str, dict]) -> dict[tuple[str, str], Counter]:
     return dict(out)
 
 
+def runs_left(specs, latest: dict[str, dict]) -> list:
+    """Planned runs still to do: no result yet, or a failed or invalid one (those run again)."""
+    return [s for s in specs if verdict(latest.get(s.run_id)) in ("to run", "failed", "invalid")]
+
+
 def time_left_s(specs, latest: dict[str, dict], workers: int) -> float | None:
-    """Rough: per task and device, the median wall time of runs done times the runs left,
-    over the number of array tasks working. None until each pending kind has a result."""
+    """Rough: for each run left, the median wall time of that task and device's passed
+    runs (or of all passed runs, for a kind with none yet), over the array tasks working.
+    None when there's nothing to go on."""
     walls: dict[tuple[str, str], list[float]] = defaultdict(list)
+    every: list[float] = []
     for r in latest.values():
-        if r.get("wall_s") is not None:
+        if r.get("status") == "ok" and r.get("wall_s") is not None:
             walls[(r["task"], r["device"])].append(float(r["wall_s"]))
-    left = 0.0
-    for s in specs:
-        if s.run_id in latest:
-            continue
-        w = walls.get((s.task, s.device))
-        if not w:
-            return None
-        left += statistics.median(w)
-    return left / max(1, workers)
+            every.append(float(r["wall_s"]))
+    left = runs_left(specs, latest)
+    if not left:
+        return 0.0
+    if not every:
+        return None
+    overall = statistics.median(every)
+    total = sum(statistics.median(walls[(s.task, s.device)]) if walls.get((s.task, s.device)) else overall
+                for s in left)  # fmt: skip
+    return total / max(1, workers)
 
 
 STARTING = re.compile(
