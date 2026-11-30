@@ -201,7 +201,14 @@ jobs:
         if: env.PUBLISH == 'true'
         run: |
           IFS=, read -ra tags <<<"${TAGS}"
+          # ghcr.io sometimes rejects a manifest ("unknown blob") just after its
+          # layers were uploaded; pushing again succeeds, as the layers are there.
           for tag in "${tags[@]}"; do
-            docker push "${REGISTRY}/${IMAGE}:${TARGET}-${tag}"
+            for attempt in 1 2 3 4; do
+              docker push "${REGISTRY}/${IMAGE}:${TARGET}-${tag}" && break
+              if [[ ${attempt} == 4 ]]; then exit 1; fi
+              echo "push failed (attempt ${attempt}); retrying in $((attempt * 20)) s"
+              sleep $((attempt * 20))
+            done
           done
           echo "apptainer pull docker://${REGISTRY}/${IMAGE}:${TARGET}-${tags[0]}" >> "$GITHUB_STEP_SUMMARY"
