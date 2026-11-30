@@ -47,10 +47,23 @@ timesteps follow from them.
 - **Same models.** hyperbeam/hyperdrive and EveryBeam use matching beam models.
   The beam is evaluated at the same cadence: DP3's `beam_interval` against
   hyperdrive's knot spacing and once per timeblock. The solution interval,
-  iteration limit (200) and stop threshold (1e-8) are shared; each tool stops
+  iteration limit (200), stop threshold (1e-8), one solution per channel and
+  uv-cut (below) are shared; each tool stops
   when converged or at the limit, and every run records its iteration count
   (`iterations_max`), so time per iteration and time to solution can both be
   compared.
+- **Same baselines.** Every calibrator (DDECal, GainCal, hyperdrive) ignores
+  baselines shorter than `calibration.uv_min_lambda` = 250λ: DP3's
+  `uvlambdamin`, hyperdrive's `--uvw-min 250l` (replacing hyperdrive's own
+  default of 50λ, where DP3's is none). 250λ sits in the gap between AA1/AA2's
+  clusters: the longest baseline within a cluster is 147 m (70λ at 143 MHz),
+  the shortest between clusters 3127 m (1460λ at 140 MHz). So every baseline
+  within a cluster, and so within a station (between its substations), is
+  left out: the sky model can't constrain them (extended and diffuse emission
+  dominates there), and fitting them pulls the solutions. A test
+  (`test_calibration_uv_cut_falls_in_the_cluster_gap`) checks the gap for
+  every array and tier band; recheck the cut if the band moves far from
+  140 MHz.
 - **Same beam code.** hyperdrive with `--beam-type everybeam` runs EveryBeam,
   as DP3 does. Comparing it with hyperdrive's own beam separates the speed of
   the beam code from the speed of the predict and solve.
@@ -85,8 +98,19 @@ timesteps follow from them.
   node-local storage (`storage.fast`) before timing. A read-only DP3 pass over
   each dataset gives the I/O floor.
 - **Correctness.** A run counts only if its output is right:
-  - calibration: the recovered gains match the simulated ones in amplitude and
-    phase, after fixing the phase reference to one station;
+  - calibration: the solved gains reproduce the data from the true model on
+    the baselines calibrated with (those above the uv-cut):
+    median |Ĝ_p V Ĝ_q^H − D| / median |D| ≤ 5% over all four correlations,
+    with V the true model (the data with the simulated gains removed; the
+    data are noiseless). This is the test that doesn't depend on a solver's
+    conventions. The diagonal amplitude and phase errors against the simulated
+    gains (after fixing the phase reference to one station), per station and
+    per polarisation, are recorded as diagnostics. They can differ from the
+    truth while the data are fitted as well: on substation arrays the
+    relative X/Y phase of a group of substations is only weakly constrained
+    by the longer baselines, so such a solution is an equivalent one, not a
+    wrong one. Only calibrations with the simulation's beam (`analytic`) are
+    judged; with other beams the gains absorb the beam difference;
   - other tasks: the outputs exist and aren't empty.
 
   Runs that fail are left out of the tables, fits and projections, and are

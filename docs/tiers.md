@@ -45,9 +45,12 @@ Sweeps: every tool, device and beam model once: `eep-sph` on `smoke_nosub` (it
 can't run on substations, see
 [methodology](methodology.md#beam-models-and-substations)), the other beams on
 both arrays. The data are noiseless and the simulated sky is the calibration
-model, so calibrating with the simulation's beam (`analytic`) has to recover the
-simulated gains to within 5% and 5°; runs with other beams record their errors
-without a pass/fail (the gains absorb the beam difference). The beam benchmark uses 50 directions and
+model, so calibrating with the simulation's beam (`analytic`) has to reproduce
+the data to within 5% on the baselines above the shared 250λ uv-cut (every
+inter-cluster baseline; see
+[methodology](methodology.md#making-the-comparison-fair)); runs with other
+beams record their errors without a pass/fail (the gains absorb the beam
+difference). The beam benchmark uses 50 directions and
 one repeat.
 
 ## M: main benchmark
