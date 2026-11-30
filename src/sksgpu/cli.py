@@ -798,14 +798,17 @@ def cpu_target_mismatch(cfg: Config) -> str | None:
     return None
 
 
-def current_results(cfg: Config, tier: str):
-    """The tier's plan, and the newest result of each planned run on current data."""
+def current_results(cfg: Config, tier: str, with_records: bool = False):
+    """The tier's plan, and the newest result of each planned run on current data
+    (and every record of the tier, with ``with_records``)."""
     from .analysis.aggregate import load_records
     from .monitor import latest_results
     from .planner import build_plan
 
     specs = build_plan(cfg, tier).specs
-    return specs, latest_results(specs, dataset_stamps(cfg, specs), load_records(results_dir(cfg, tier)))
+    records = load_records(results_dir(cfg, tier))
+    latest = latest_results(specs, dataset_stamps(cfg, specs), records)
+    return (specs, latest, records) if with_records else (specs, latest)
 
 
 def results_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
@@ -856,7 +859,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
     jobs = [{"id": i, "name": "", "array": None} for i in job_ids] if job_ids else sub.get("jobs") or []
     acct, reasons = slurm_jobs([str(j["id"]) for j in jobs])
     out = [f"tier {tier}  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]
-    active, workers, running_lines = False, 0, []
+    active, workers, running_lines, sim_pending = False, 0, [], False
     if jobs:
         when = f" (submitted {sub['time'][:16].replace('T', ' ')} UTC)" if sub and not job_ids else ""
         out.append(f"\nSlurm jobs{when}:")
@@ -866,6 +869,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
             name = j.get("name") or (rows[0]["name"] if rows else "")
             line, is_active = job_summary(rows, reasons, jid)
             active |= is_active
+            sim_pending |= is_active and "-sim-" in f"{name}-"
             out.append(f"  {jid:>10s}  {name:24s} {line}")
             for r in rows:
                 if r["state"] == "RUNNING":
@@ -881,7 +885,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
     if running_lines:
         out.append("\nnow running:")
         out += running_lines
-    specs, latest = current_results(cfg, tier)
+    specs, latest, records = current_results(cfg, tier, with_records=True)
     counts = tally(specs, latest, rerun=active)
     cols = ["valid", "ran", "invalid", "failed", "re-run", "to run"] if active else [
         "valid", "ran", "invalid", "failed", "to run"]  # fmt: skip
@@ -909,12 +913,14 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
     # Workers: the array tasks running, or, before any start, those submitted.
     planned = sum(int(j.get("array") or 0) for j in jobs)
     n_workers = workers or planned or 1
-    left = time_left_s(specs, latest, n_workers) if active else None
+    left = time_left_s(specs, latest, n_workers, records) if active else None
     if left is not None:
         n_left = len(runs_left(specs, latest))
         how = f"{workers} tasks running" if workers else f"{n_workers} tasks once they start"
+        after = ", after the simulation" if sim_pending else ""
         out.append(
-            f"\nrough time left: {fmt_duration(left)} for {n_left} runs ({how}; median run times so far)"
+            f"\nrough time left: {fmt_duration(left)} for {n_left} runs{after} "
+            f"({how}; median times of earlier runs of each tool)"
         )
     return "\n".join(out) + "\n", active
 
