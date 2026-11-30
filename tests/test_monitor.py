@@ -96,12 +96,16 @@ def test_tally_counts_only_current_results_and_estimates_time_left():
     # Left: r3 (no current result), r1 (invalid) and r2 (failed) run again. r1 has its own
     # 30 s; r2 and r3 take calibrate/cpu's median(10, 30) = 20 s. Over 2 workers.
     assert [s.run_id for s in monitor.runs_left(specs, latest)] == ["r1", "r2", "r3"]
-    assert monitor.time_left_s(specs, latest, workers=2) == ((30 + 20 + 20) / 2, 0)
+    assert monitor.time_left_s(specs, latest, workers=2) == ((30 + 20 + 20) / 2, 0, 0)
     # Each run is all its executions (warm-ups + repeats).
-    assert monitor.time_left_s(specs, latest, workers=2, executions=4) == (4 * 70 / 2, 0)
-    # A kind with no passed run yet borrows the median of all passed runs.
+    assert monitor.time_left_s(specs, latest, workers=2, executions=4) == (4 * 70 / 2, 0, 0)
+    # A task and device with no passed run yet isn't guessed from other tasks: it's counted
+    # apart. Records of tasks not planned (the simulation's) don't count.
     specs.append(_Spec("new", "beam", "cpu"))
-    assert monitor.time_left_s(specs, latest, workers=1)[0] == 70 + monitor.statistics.median([10, 30, 3])
+    sim = [{"run_id": "s", "status": "ok", "task": "simulate", "tool": "oskar", "device": "gpu",
+            "wall_s": 3000, "timestamp": "0"}]  # fmt: skip
+    assert monitor.time_left_s(specs, latest, workers=1, history=sim) == (70, 0, 1)
+    assert monitor.time_left_s([_Spec("x", "kernel", "cpu")], {}, workers=1, history=sim) is None
 
 
 def test_time_left_uses_the_most_alike_earlier_runs_and_time_spent():
@@ -121,15 +125,15 @@ def test_time_left_uses_the_most_alike_earlier_runs_and_time_spent():
         return _Spec(rid, "calibrate", "gpu", tool=tool, params={"beam": beam, "n_src": n_src})
 
     # Same beam and sources; same beam, other sources (median of that beam's runs);
-    # a tool never run: calibrate/gpu's median.
+    # a tool never run: calibrate/gpu's median (median(2, 200, 50) = 50).
     left = [spec("a", "hyperdrive", "eep-sph", 10), spec("b", "hyperdrive", "analytic", 100),
             spec("c", "dp3", "none", 10)]  # fmt: skip
-    assert monitor.time_left_s(left, {}, workers=1, history=old) == (200 + 26 + 50, 0)
+    assert monitor.time_left_s(left, {}, workers=1, history=old) == (200 + 26 + 50, 0, 0)
     # Nothing to go on: no estimate.
     assert monitor.time_left_s(left, {}, workers=1) is None
     # Time already spent comes off; a run past its estimate counts as such, adding nothing.
     est = monitor.time_left_s(left, {}, workers=1, history=old, running={"a": 150.0, "b": 100.0})
-    assert est == (50 + 0 + 50, 1)
+    assert est == (50 + 0 + 50, 1, 0)
 
 
 def test_submission_record_roundtrip(tmp_path):

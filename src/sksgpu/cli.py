@@ -971,14 +971,16 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
         how = f"{workers} tasks running" if workers else f"{n_workers} tasks once they start"
         after = ", after the simulation" if sim_pending else ""
         if est is None:
-            out.append(f"\ntime left: no estimate yet for {n_left} runs (no run of some kinds has finished)")
+            out.append(f"\ntime left: no estimate yet for {n_left} runs (none of their kind has finished)")
         else:
-            left, over = est
+            left, over, unknown = est
             late = f"; {over} running past their estimate" if over else ""
             out.append(
-                f"\nrough time left: {fmt_duration(left)} for {n_left} runs{after} "
+                f"\nrough time left: {fmt_duration(left)} for {n_left - unknown} runs{after} "
                 f"({how}; from earlier runs of the same kind{late})"
             )
+            if unknown:
+                out.append(f"  plus {unknown} runs not estimated yet (no run of their task and device yet)")
     return "\n".join(out) + "\n", active
 
 

@@ -182,7 +182,6 @@ def _kinds(task, tool, device, params: dict) -> list[tuple]:
         (task, tool, device, params.get("beam")),
         (task, tool, device),
         (task, device),
-        (),
     ]
 
 
@@ -193,22 +192,26 @@ def time_left_s(
     history: list[dict] | None = None,
     executions: int = 1,
     running: dict[str, float] | None = None,
-) -> tuple[float, int] | None:
-    """Rough time left, over the array tasks working, and how many running runs have
-    gone past their estimate.
+) -> tuple[float, int, int] | None:
+    """Rough time left for the runs that can be estimated, over the array tasks working;
+    how many running runs have gone past their estimate; and how many runs can't be
+    estimated yet (no passed run of their task and device).
 
     Each run left takes ``executions`` (warm-ups + repeats) times the median wall time
     of one execution of the most alike runs that passed: the same run id, then the same
     task, tool, device, beam, source count, dataset and image size, then fewer of those
     (see ``_kinds``); for each, current results first, then ``history`` (every record of
-    the tier, e.g. from before a settings change gave the runs new ids). ``running``
-    (run id -> seconds since it started) takes off the time already spent.
-    None when there's nothing to go on."""
+    the tier, e.g. from before a settings change gave the runs new ids). Only the planned
+    runs' tasks count (not, e.g., the simulation's records). ``running`` (run id ->
+    seconds since it started) takes off the time already spent.
+    None when no run left can be estimated."""
+
+    tasks = {s.task for s in specs}
 
     def medians(records) -> dict:
         walls: dict = defaultdict(list)
         for r in records:
-            if r.get("status") == "ok" and r.get("wall_s") is not None:
+            if r.get("status") == "ok" and r.get("wall_s") is not None and r.get("task") in tasks:
                 w = float(r["wall_s"])
                 walls[r.get("run_id")].append(w)
                 for k in _kinds(r.get("task"), r.get("tool"), r.get("device"), r.get("params") or {}):
@@ -217,20 +220,23 @@ def time_left_s(
 
     left = runs_left(specs, latest)
     if not left:
-        return 0.0, 0
+        return 0.0, 0, 0
     now, past = medians(latest.values()), medians(history or [])
     running = running or {}
-    total, over = 0.0, 0
+    total, over, unknown = 0.0, 0, 0
     for s in left:
         keys = [s.run_id, *_kinds(s.task, getattr(s, "tool", None), s.device, getattr(s, "params", {}) or {})]
         one = next((m[k] for k in keys for m in (now, past) if k in m), None)
         if one is None:
-            return None
+            unknown += 1
+            continue
         guess = one * max(1, executions)
         spent = running.get(s.run_id, 0.0)
         over += spent > guess
         total += max(guess - spent, 0.0)
-    return total / max(1, workers), over
+    if unknown == len(left):
+        return None
+    return total / max(1, workers), over, unknown
 
 
 STARTING = re.compile(
