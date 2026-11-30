@@ -26,6 +26,11 @@ def test_wsclean():
     assert out == {"inversion_s": 62.5, "prediction_s": 10.0, "deconvolution_s": 0.0}
 
 
+def test_dp3_iterations():
+    out = parse_dp3("Total DP3 time 0.18 real 0.06 user 0.05 system\n  Iterations taken: [51, 12]\n")
+    assert out["iterations_max"] == 51 and out["iterations_mean"] == 31.5
+
+
 def test_dp3():
     out = parse_dp3(DP3_TAIL)
     assert out["total_s"] == 23.7

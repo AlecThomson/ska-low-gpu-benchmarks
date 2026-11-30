@@ -163,7 +163,11 @@ storage:
   stage: true                 # false: read straight from the archive (I/O numbers then reflect it)
 
 calibration:
-  max_iterations: 50
+  # The same solve budget for both tools: each stops when its solutions change by
+  # less than stop_threshold, or after max_iterations. 50 wasn't enough for DP3
+  # (step size 0.2) to converge from 30-degree phase errors; every run records
+  # its iteration count, so time per iteration and time to solution are both known.
+  max_iterations: 200
   stop_threshold: 1.0e-8
   min_threshold: 1.0e-4
   solution_interval_timesteps: 8   # matches observation.yaml corruption interval

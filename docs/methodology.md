@@ -47,7 +47,10 @@ timesteps follow from them.
 - **Same models.** hyperbeam/hyperdrive and EveryBeam use matching beam models.
   The beam is evaluated at the same cadence: DP3's `beam_interval` against
   hyperdrive's knot spacing and once per timeblock. The solution interval,
-  iteration limit and tolerances are shared.
+  iteration limit (200) and stop threshold (1e-8) are shared; each tool stops
+  when converged or at the limit, and every run records its iteration count
+  (`iterations_max`), so time per iteration and time to solution can both be
+  compared.
 - **Same beam code.** hyperdrive with `--beam-type everybeam` runs EveryBeam,
   as DP3 does. Comparing it with hyperdrive's own beam separates the speed of
   the beam code from the speed of the predict and solve.

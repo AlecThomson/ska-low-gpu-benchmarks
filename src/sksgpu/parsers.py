@@ -59,6 +59,15 @@ def parse_dp3(text: str) -> dict:
         return out
     total = float(m[-1])
     out["total_s"] = total
+    # "Iterations taken: [51]" (one per solution interval; maxiter + 1 means it didn't converge)
+    its = [
+        int(x)
+        for grp in re.findall(r"Iterations taken:\s*\[([\d,\s]*)\]", text)
+        for x in re.findall(r"\d+", grp)
+    ]
+    if its:
+        out["iterations_max"] = max(its)
+        out["iterations_mean"] = sum(its) / len(its)
     # Step breakdown printed after the total: "  57.5% DDECal dp3.ddecal" etc.
     tail = text[text.rfind("Total ") :]
     for pct, step in re.findall(r"^\s*([\d.]+)\s*%\s+([A-Za-z][\w.]*)", tail, flags=re.M):
