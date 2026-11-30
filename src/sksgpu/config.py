@@ -7,7 +7,7 @@ deep-merged over them when present (both are git-ignored):
   ``tools.yaml`` -- Slurm partitions/QOS/modules, storage roots, apptainer binds.
   See ``config/site.example.yaml``.
 * ``config/<name>.local.yaml``: a local overlay for any one file, e.g.
-  ``skymodel.local.yaml`` for a restricted catalogue's column names.
+  ``skymodel.local.yaml`` for your catalogue's path and column names.
 """
 
 from __future__ import annotations

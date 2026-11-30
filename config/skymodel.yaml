@@ -1,21 +1,17 @@
-# Sky model built from a source catalogue (e.g. a pre-release GLEAM-X catalogue).
-#
-# RESTRICTED DATA: a restricted catalogue is never committed, printed or opened
-# outside the cluster. Point `catalogue` at it there, e.g. with the
-# SKSGPU_CATALOGUE environment variable. Logs only ever record counts, flux
-# totals and a checksum.
-#
-# The column names below are placeholders. Put a real catalogue's schema in
-# config/skymodel.local.yaml (git-ignored; deep-merged over this file), e.g.
-#   columns: {ra_deg: <its RA column>, flux_jy: <its flux column>}
-# Every key under `columns` maps an internal field to a catalogue column.
-# Optional fields can be null.
+# The simulated sky, and the calibration and predict models taken from it.
 
 # Where the simulated sky comes from (override per run with `--sky`):
-#   trecs      the public T-RECS simulation (the `trecs` block); no restricted data
-#   catalogue  the catalogue below (+ T-RECS under it if `faint.enabled`)
+#   trecs      T-RECS simulated sources (the `trecs` block)
+#   catalogue  your own source catalogue (below), with T-RECS under it if `faint.enabled`
 #   synthetic  random power-law sources (offline tests only)
 source: ${SKSGPU_SKY_SOURCE:-trecs}
+
+# Your own catalogue (source: catalogue). Map its columns under `columns`;
+# keep its path and schema out of git if you prefer, in
+# config/skymodel.local.yaml (git-ignored, deep-merged over this file), e.g.
+#   columns: {ra_deg: <its RA column>, flux_jy: <its flux column>}
+# Only the mapped columns are read, and logs record only counts, flux totals
+# and a checksum of the file, never its rows. Optional fields can be null.
 
 catalogue: ${SKSGPU_CATALOGUE}
 format: fits                  # fits | votable | csv (anything astropy.table reads)
@@ -62,7 +58,13 @@ selection:
 # put its FITS output in `dir`.
 trecs:
   dir: ${SKSGPU_DATA}/sksgpu/trecs   # or set it in config/skymodel.local.yaml
-  cds_url: https://cdsarc.cds.unistra.fr/ftp/VII/282/
+  # Where `sksgpu trecs fetch` looks, in order: the CDS, then VizieR mirrors
+  # (https://vizier.cds.unistra.fr/mirrors.gml lists them all). `--url` or
+  # $SKSGPU_TRECS_URL (space-separated) come first; a local directory works too.
+  mirrors:
+    - https://cdsarc.cds.unistra.fr/ftp/VII/282/
+    - https://cdsarc.cds.unistra.fr/VizieR/ftp/cats/VII/282/
+    - https://vizier.cfa.harvard.edu/VizieR/ftp/cats/VII/282/
   files: []                   # catalogue files in `dir`; empty: all of them
   # Column names for catalogues whose names differ from T-RECS's FITS output
   # (`sksgpu trecs fetch` prints each file's columns). Defaults: fluxes I<MHz>

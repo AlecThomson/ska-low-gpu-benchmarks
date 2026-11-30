@@ -15,7 +15,7 @@ through this list against the logs in `$SKSGPU_DATA/sksgpu/results/S/logs/<run_i
 | 7 | hyperdrive/OSKAR log lines give useful stage timings | `parsers.py` | Add the captured logs to `tests/fixtures/` and tighten the parsers |
 | 8 | Gains gate thresholds (5% amplitude, 5° phase) suit the sky truncation and noise | `tasks/calibrate.py` | Tune `max_amp_err` / `max_phase_err_deg` |
 | 9 | The GitHub Actions container builds fit in the runners' disk and 6 h limit (astron is the biggest) | `.github/workflows/containers.yml` | Split the image's stages over more jobs, or build it with `docker buildx bake` on a machine with Docker |
-| 10 | `sksgpu trecs fetch` finds the T-RECS files at CDS (VII/282), and their columns match the reader (fluxes `I<MHz>` in mJy, positions `x_coord`/`y_coord` or `longitude`/`latitude`) | `trecs.py`, `skymodel.yaml` `trecs` | Pass `--url`/`--files`; map names in `trecs.columns` (`fetch --list` prints them) |
+| 10 | `sksgpu trecs fetch` finds the T-RECS files (CDS VII/282, or a mirror), and their columns match the reader (fluxes `I<MHz>` in mJy, positions `x_coord`/`y_coord` or `longitude`/`latitude`) | `trecs.py`, `skymodel.yaml` `trecs` | Pass `--url` (a mirror or a local copy) or `--files`; map names in `trecs.columns` (`fetch --list` prints them) |
 | 11 | The T-RECS patch tiles sensibly over the field: `skymodel_meta.json` has the patch side and component count you expect | `trecs.place` | Set `trecs.patch_side_deg`, or run the T-RECS code for a larger area |
 | 12 | With `faint.enabled`, the estimated completeness flux is plausible for the catalogue | `skymodel.completeness_flux` | Set `faint.completeness_jy` |
 
