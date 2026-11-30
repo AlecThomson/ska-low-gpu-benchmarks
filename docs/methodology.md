@@ -54,12 +54,16 @@ timesteps follow from them.
 - **Same beam code.** hyperdrive with `--beam-type everybeam` runs EveryBeam,
   as DP3 does. Comparing it with hyperdrive's own beam separates the speed of
   the beam code from the speed of the predict and solve.
-- **DP3 on the CPU only.** DP3's only CUDA solver is a diagonal one that takes
-  only the XX and YY visibilities. In the smoke test it didn't recover the
-  simulated gains (amplitude errors of 7–42%, phase errors of 13–53°, on every
-  station), where DP3 on the CPU and hyperdrive on the GPU did. DP3 is
-  therefore benchmarked on the CPU (full-Jones), and the GPU calibration
-  numbers are hyperdrive's.
+- **DP3 on the CPU only.** DP3 on the GPU isn't benchmarked. Its only CUDA
+  solver is a diagonal one (XX and YY only) that offloads the solve but not
+  the predict or the beam. At the pinned DP3 commit it doesn't build;
+  `containers/astron/dp3-cuda-solver.patch` ports it to the current solver
+  interface, and with that port it didn't recover the simulated gains in the
+  smoke test (amplitude errors of 7–42%, phase errors of 13–53°, on every
+  station), where DP3 on the CPU and hyperdrive on the GPU did. Whether that
+  is upstream's solver or the port is untested, so this is not a statement
+  about DP3's GPU support. DP3 runs on the CPU (full-Jones); the GPU
+  calibration numbers are hyperdrive's.
 - **Same cores.** CPU and GPU runs get the same number of cores (32); GPU runs
   also get one GPU. Nodes aren't allocated exclusively, so each run records the
   node's load average. Each row also records the CPU and GPU models, the cores
