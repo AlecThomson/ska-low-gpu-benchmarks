@@ -3,11 +3,9 @@
 Pairs (same MS, same sky model file with exactly n_src components, same
 solution interval, iteration limits and beam model):
 
-    dp3         DDECal, CPU solver           (beam via EveryBeam)
-    dp3         DDECal, CUDA solver (usegpu) (predict + beam still on CPU). DP3's
-                only CUDA solver is the diagonal direction-iterative one, so GPU
-                runs use calibration.dp3_gpu_mode (default diagonal); the mode
-                is recorded in each row's params (solve_mode).
+    dp3         DDECal, CPU only             (beam via EveryBeam). DP3's CUDA
+                solver (diagonal only, usegpu=true) didn't recover the simulated
+                gains in the smoke test, so DP3 isn't run on the GPU.
     hyperdrive  di-calibrate --cpu / GPU     (native SKA-Low beam via hyperbeam)
     hyperdrive-everybeam  di-calibrate with --beam-type everybeam (control: same
                 beam code as DP3, so differences are predict/solve, not beam)
@@ -43,12 +41,8 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
     beam = point["beam"]
     names = beam_names(cfg, beam)
     n = point["n_src"]
-    # DP3 has a CUDA version of the diagonal direction-iterative solver only:
-    # usegpu=true with another mode fails ("no GPU implementation").
-    mode = cal.get("dp3_gpu_mode", "diagonal") if device == "gpu" else cal.get("mode", "fulljones")
-    # ...and that solver takes dual (XX, YY) visibilities only (datause=dual; the
-    # image's DP3 patch lets the factory create it for that).
-    datause = "dual" if device == "gpu" else "full"
+    mode = cal.get("mode", "fulljones")
+    datause = "full"
     argv = [
         "DP3",
         "msin={ms}",
@@ -65,7 +59,7 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
         f"ddecal.maxiter={cal.get('max_iterations', 50)}",
         f"ddecal.tolerance={cal.get('stop_threshold', 1e-8)}",
         f"ddecal.solveralgorithm={cal.get('dp3_solver', 'directioniterative')}",
-        f"ddecal.usegpu={'true' if device == 'gpu' else 'false'}",
+        "ddecal.usegpu=false",
         f"ddecal.datause={datause}",
         # One direction holding every component (true DI calibration).
         "ddecal.onebeamperpatch=false",
@@ -177,7 +171,8 @@ def _hyperdrive(cfg, point, ds, device: str, variant: str, everybeam: bool) -> R
 def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
     out = []
     for dev in device_list:
-        out.append(_dp3(cfg, point, ds, dev))
+        if dev == "cpu":  # DP3 is CPU only (see the module docstring)
+            out.append(_dp3(cfg, point, ds, dev))
         for variant in hyperbeam_variants(cfg):
             out.append(_hyperdrive(cfg, point, ds, dev, variant, everybeam=False))
         if point["beam"] != "none":
