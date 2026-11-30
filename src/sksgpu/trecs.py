@@ -40,6 +40,7 @@ import logging
 import math
 import re
 import shutil
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -113,7 +114,10 @@ def parse_file_summary(readme: str) -> list[CdsFile]:
 
         lrecl = as_int(parts[1]) if len(parts) > 1 else None
         records = as_int(parts[2]) if len(parts) > 2 else None
-        files.append(CdsFile(name, lrecl, records, parts[3].strip() if len(parts) > 3 else ""))
+        # Some ReadMes start an explanation with "*" (a CDS note marker); drop it so it
+        # isn't confused with the "selected" mark that `fetch` prints.
+        explanation = parts[3].strip().lstrip("*").strip() if len(parts) > 3 else ""
+        files.append(CdsFile(name, lrecl, records, explanation))
     return files
 
 
@@ -187,6 +191,9 @@ def download(url: str, dest: Path, retries: int = 5, chunk: int = 1 << 20) -> Pa
         except FileNotFoundError:  # a file:// mirror without this file: not worth retrying
             raise
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            # A host that doesn't resolve won't a few seconds later: go to the next mirror.
+            if isinstance(getattr(exc, "reason", None), socket.gaierror):
+                raise
             err = exc
         log.warning("download of %s failed (attempt %d/%d): %s", url, attempt, retries, err)
         if attempt < retries:
@@ -295,7 +302,9 @@ def fetch(
         if target.exists() and f.expected_bytes and target.stat().st_size == f.expected_bytes:
             print(f"  {target.name}: already here")
         else:
+            t0 = time.monotonic()
             got, source = _fetch_any(order, f, dest)
+            took = time.monotonic() - t0
             if got.suffix == ".gz":
                 with gzip.open(got, "rb") as src, open(target, "wb") as out:
                     shutil.copyfileobj(src, out)
@@ -311,7 +320,11 @@ def fetch(
                 f.expected_bytes,
             )
         record["files"][target.name] = {"bytes": size, "sha256": file_sha256(target), "from": source}
-        print(f"  {target.name}: {size / 1e9:.2f} GB")
+        if source == "already here":
+            print(f"  {target.name}: {size / 1e9:.2f} GB")
+        else:
+            rate = size / 1e6 / max(took, 1e-3)
+            print(f"  {target.name}: {size / 1e9:.2f} GB in {took / 60:.1f} min ({rate:.1f} MB/s)")
     (dest / "SOURCE.json").write_text(json.dumps(record, indent=1) + "\n")
     print(f"T-RECS files in {dest} (provenance in SOURCE.json)")
     if not wanted and tier:
@@ -329,6 +342,8 @@ def _fetch_any(mirrors: list[str], f: CdsFile, dest: Path) -> tuple[Path, str]:
     errors = []
     for base in mirrors:
         for name in names:
+            size = f"{f.expected_bytes / 1e9:.2f} GB" if f.expected_bytes else "size unknown"
+            print(f"  {name}: downloading ({size}) from {base}", flush=True)
             try:
                 return download(base + name, dest / name), base + name
             except (urllib.error.URLError, OSError, RuntimeError) as exc:

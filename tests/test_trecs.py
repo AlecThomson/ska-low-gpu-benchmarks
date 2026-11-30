@@ -22,7 +22,7 @@ File Summary:
  FileName      Lrecl  Records   Explanations
 --------------------------------------------------------------------------------
 ReadMe            80        .   This file
-agn.dat           20        3   AGN catalogue
+agn.dat           20        3  *AGN catalogue
 sfg.dat           20        2   Star-forming galaxies
 extra.dat         10        1   Something else
 --------------------------------------------------------------------------------
@@ -95,6 +95,7 @@ def test_readme_parsing():
     files = trecs.parse_file_summary(README)
     assert [f.name for f in files] == ["agn.dat", "sfg.dat", "extra.dat"]
     assert files[0].expected_bytes == 63 and files[2].explanation == "Something else"
+    assert files[0].explanation == "AGN catalogue"  # the leading "*" is dropped
     assert trecs.readme_columns(README, "agn.dat") == ["I150", "I1400"]
     assert [f.name for f in trecs.choose_files(files, None)] == ["agn.dat", "sfg.dat"]
     assert [f.name for f in trecs.choose_files(files, ["extra*"])] == ["extra.dat"]
@@ -357,3 +358,17 @@ def test_tiers_layout_and_prepare(tmp_path):
     assert sky.major_arcsec[i] == pytest.approx(4.0) and sky.minor_arcsec[i] == pytest.approx(4.0 * 0.8 / 1.2)
     j = int(np.argmin(np.abs(sky.flux_jy - 0.2e-3)))
     assert sky.pa_deg[j] == pytest.approx(45.0) and sky.minor_arcsec[j] == pytest.approx(1.0 / 3.0)
+
+
+def test_unresolvable_host_is_not_retried(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_request(url, start=0):
+        calls.append(url)
+        raise trecs.urllib.error.URLError(trecs.socket.gaierror(-2, "Name or service not known"))
+
+    monkeypatch.setattr(trecs, "_request", fake_request)
+    monkeypatch.setattr(trecs.time, "sleep", lambda s: pytest.fail("slept before giving up on a DNS failure"))
+    with pytest.raises(trecs.urllib.error.URLError):
+        trecs.download("https://nowhere.invalid/x.dat", tmp_path / "x.dat")
+    assert len(calls) == 1
