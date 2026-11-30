@@ -305,17 +305,18 @@ class Config:
                     if not isinstance(values, list) or not values:
                         errors.append(f"sizes.yaml: {tname}.sweeps.{task}.{axis} must be a non-empty list")
                         continue
-                    if axis == "array":
+                    # A value may be a mapping that sets several axes at once.
+                    points = [v if isinstance(v, dict) else {axis: v} for v in values]
+                    errors += [
+                        f"sizes.yaml: {tname}.sweeps.{task}: unknown array variant {p['array']!r}"
+                        for p in points
+                        if "array" in p and p["array"] not in variants
+                    ]
+                    if beams:
                         errors += [
-                            f"sizes.yaml: {tname}.sweeps.{task}: unknown array variant {v!r}"
-                            for v in values
-                            if v not in variants
-                        ]
-                    if axis == "beam" and beams:
-                        errors += [
-                            f"sizes.yaml: {tname}.sweeps.{task}: unknown beam {v!r}"
-                            for v in values
-                            if v not in beams
+                            f"sizes.yaml: {tname}.sweeps.{task}: unknown beam {p['beam']!r}"
+                            for p in points
+                            if "beam" in p and p["beam"] not in beams
                         ]
         for name, var in variants.items():
             sub = (var or {}).get("substations")

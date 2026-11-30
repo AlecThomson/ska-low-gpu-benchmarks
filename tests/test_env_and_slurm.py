@@ -180,8 +180,21 @@ def test_submit_all_dry_run(cfg, tmp_path, monkeypatch, capsys):
     assert "#SBATCH --dependency=afterok:<sim job id>" in gpu
     cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
     assert "--partition" not in cpu and "--exclusive" not in cpu
+    # The smoke test: simulation, then CPU and GPU arrays (run once each, few shards), then the table.
+    for f in jobs.glob("*.sbatch"):
+        f.unlink()
     assert main(["--env-file", str(env), "submit", "--step", "smoke", "--synthetic-sky", "--dry-run"]) == 0
-    assert "sksgpu smoke --sky synthetic" in (jobs / "sksgpu-smoke.sbatch").read_text()
+    sim = (jobs / "sksgpu-sim-S.sbatch").read_text()
+    assert "sksgpu sky --tier S --sky synthetic" in sim and "sksgpu sim --tier S" in sim
+    for dev in ("cpu", "gpu"):
+        arr = (jobs / f"sksgpu-S-{dev}.sbatch").read_text()
+        assert "#SBATCH --dependency=afterok:<sim job id>" in arr
+        assert "#SBATCH --array=0-3" in arr and "/4 --repeats 1 --warmup 0" in arr
+    cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
+    assert "--partition" not in cpu  # CPU runs go to the CPU partition (the cluster default here)
+    summary = (jobs / "sksgpu-smoke-summary.sbatch").read_text()
+    assert "#SBATCH --dependency=afterany:<cpu array id>:<gpu array id>" in summary
+    assert "sksgpu smoke --summary" in summary
 
 
 def test_module_list_and_venv_check(cfg, tmp_path, monkeypatch):

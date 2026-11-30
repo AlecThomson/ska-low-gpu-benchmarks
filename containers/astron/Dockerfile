@@ -74,5 +74,18 @@ ARG IDG
 ARG DP3
 ARG WSCLEAN
 ARG REVISION
+# IDG compiles its CUDA kernels when it runs, with NVRTC, which loads
+# libnvrtc-builtins.so: that isn't in CUDA's runtime image, so add the NVRTC
+# package matching the image's CUDA version (cuda-cudart-12-6 -> cuda-nvrtc-12-6).
+RUN if [[ "${GPU}" == cuda ]]; then \
+        nvrtc=$(dpkg-query -W -f='${Package}\n' 'cuda-cudart-1[0-9]-*' | head -n 1 | sed 's/cudart/nvrtc/') \
+     && test -n "${nvrtc}" \
+     && apt-get update \
+     && apt-get install -y --no-install-recommends "${nvrtc}" \
+     && apt-get clean \
+     && rm -rf /var/lib/apt/lists/* \
+     && ldconfig \
+     && ldconfig -p | grep -q libnvrtc-builtins; \
+    fi
 # The build record every benchmark row includes (sksgpu.runner).
 RUN build-record astron AOFLAGGER IDG DP3 WSCLEAN

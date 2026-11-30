@@ -66,6 +66,9 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
             "ddecal.usebeammodel=true",
             "ddecal.beammode=default",
             f"ddecal.elementmodel={names['everybeam']}",
+            # Evaluate the beam at the same cadence as hyperdrive (once per
+            # timeblock), not every timestep.
+            f"ddecal.beam_interval={(cfg.tools.get('beam_cadence') or {}).get('time_interval_s', 120)}",
         ]
         data = beam_data_placeholder(beam)
         if data:  # the EEP grid file or the FEKO directory, not EveryBeam's default

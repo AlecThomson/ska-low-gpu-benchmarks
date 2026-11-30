@@ -21,6 +21,9 @@ ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 # Wheels: the image is read-only under Apptainer, so bytecode is compiled at
 # install time (pip's default).
+# EveryBeam's module comes from /opt/everybeam through a .pth file, so it gets
+# a minimal dist-info too: hyperbeam's ska_benchmark.py asks
+# importlib.metadata for its version (0.9.2 at the pinned commit).
 # The checks here only locate modules (find_spec), never import compiled code:
 # it uses the target's -march, which the build machine may lack (SIGILL).
 # containers/smoke.sh imports everything, and skips on such a machine.
@@ -29,7 +32,14 @@ RUN python3 -m venv /opt/venv \
         "numpy==${NUMPY}" "h5py==${H5PY}" "casadata==${CASADATA}" "pyyaml==${PYYAML}" \
  && site=$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])') \
  && echo /opt/everybeam/python > "${site}/everybeam.pth" \
- && /opt/venv/bin/python -c "import importlib.util as u; print('everybeam', u.find_spec('everybeam').origin)"
+ && /opt/venv/bin/python -c "import importlib.util as u; print('everybeam', u.find_spec('everybeam').origin)" \
+ && ver=$(find /opt/everybeam -name '*ConfigVersion.cmake' -exec grep -h -o -m1 'PACKAGE_VERSION "[0-9.]*' {} + \
+          | head -n 1 | grep -o '[0-9.]*$') \
+ && test -n "${ver}" \
+ && mkdir -p "${site}/everybeam-${ver}.dist-info" \
+ && printf 'Metadata-Version: 2.1\nName: everybeam\nVersion: %s\n' "${ver}" \
+        > "${site}/everybeam-${ver}.dist-info/METADATA" \
+ && /opt/venv/bin/python -c "from importlib.metadata import version; print('everybeam metadata', version('everybeam'))"
 
 # python-casacore against the core stages' casacore (which has casa_python3,
 # compiled against the same NumPy), not the PyPI wheel with its own casacore.

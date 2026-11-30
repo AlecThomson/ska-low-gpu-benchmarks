@@ -178,3 +178,74 @@ def test_out_of_memory_run_is_recorded_and_the_next_runs(tmp_path, cfg, monkeypa
     assert first[0]["status"] == "failed" and first[0]["exit_code"] == "oom" and first[0]["peak_rss_gb"]
     assert "[sksgpu] killed" in (tmp_path / "logs" / hog.run_id / "repeat0.log").read_text()
     assert second[0]["status"] == "ok"
+
+
+@needs_array
+def test_unsupported_combinations_are_left_out(cfg, env_dirs):
+    for tier in ("S", "M"):
+        plan = build_plan(cfg, tier)
+        sph = {
+            sp.params["array"]
+            for sp in plan.specs
+            if sp.params.get("beam") == "eep-sph" and "array" in sp.params
+        }
+        assert sph, tier  # eep-sph still runs ...
+        assert not any(cfg.variant(a).get("substations") for a in sph)  # ... but never on substations
+        aterm = {sp.params.get("beam") for sp in plan.specs if sp.task == "gridding_aterm"}
+        assert aterm == {"analytic"}
+        assert not [sp for sp in plan.specs if sp.task == "gridding_aterm" and "-beam-model" in sp.argv]
+
+
+@needs_array
+def test_smoke_tier_is_small_and_quick(cfg, env_dirs):
+    plan = build_plan(cfg, "S")
+    assert len(plan.specs) < 50
+    beam_runs = [sp for sp in plan.specs if sp.task == "beam"]
+    assert beam_runs and all(sp.params["repeats"] == 1 and sp.params["n_dir"] == 50 for sp in beam_runs)
+    # DP3 evaluates the beam at hyperdrive's cadence, not every timestep.
+    for sp in plan.specs:
+        if sp.tool == "dp3" and any(a.endswith("usebeammodel=true") for a in sp.argv):
+            assert any(".beam_interval=" in a for a in sp.argv)
+
+
+def test_tier_corruption_overrides(cfg):
+    from sksgpu.cli import tier_corruption
+
+    assert tier_corruption(cfg, "S")["noise_rms_jy"] == 0.0
+    assert tier_corruption(cfg, "M")["noise_rms_jy"] == cfg.observation["corruption"]["noise_rms_jy"]
+    assert tier_corruption(cfg, "S")["gain_amp_sigma"] == cfg.observation["corruption"]["gain_amp_sigma"]
+
+
+@needs_array
+def test_smoke_table_counts_only_the_latest_current_runs(cfg, env_dirs, monkeypatch, tmp_path):
+    from sksgpu import cli
+
+    monkeypatch.setattr(cli, "results_dir", lambda c, t: tmp_path)
+    specs = build_plan(cfg, "S").specs
+    a, b = specs[0], specs[1]
+
+    def rec(spec, status, ts):
+        return {
+            "run_id": spec.run_id,
+            "task": spec.task,
+            "tool": spec.tool,
+            "device": spec.device,
+            "params": spec.params,
+            "status": status,
+            "wall_s": 1.0,
+            "timestamp": ts,
+            "warmup": False,
+        }
+
+    rows = [
+        rec(a, "failed", "2026-01-01T00:00:00"),  # superseded by the later ok
+        rec(a, "ok", "2026-01-02T00:00:00"),
+        rec(b, "ok", "2026-01-02T00:00:00"),
+        {**rec(b, "failed", "2026-01-03T00:00:00"), "run_id": "not-in-the-plan"},
+    ]
+    (tmp_path / "results-x.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    text, bad = cli.smoke_table(cfg, "S")
+    rows_text = text.split("\n\n")[0]
+    assert rows_text.count(" ok ") == 2 and " failed " not in rows_text
+    assert bad == len(specs) - 2  # only the runs not done count against it
+    assert f"{len(specs) - 2} not run" in text

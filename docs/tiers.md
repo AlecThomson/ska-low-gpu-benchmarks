@@ -31,7 +31,7 @@ and 0.849 s for every AA2 variant.
 ## S: smoke test
 
 Reference: `smoke` array, 282 kHz bandwidth, 27.2 s, 10 sources, analytic beam,
-256-pixel image. 72 runs.
+256-pixel image, no noise. 49 runs.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Size |
 |---|---|---|---|---|---|---|
@@ -41,12 +41,17 @@ Reference: `smoke` array, 282 kHz bandwidth, 27.2 s, 10 sources, analytic beam,
 The smoke arrays are only 11 km across, so their channels and integrations are
 much longer than AA2's.
 
-Sweeps: 5 and 10 sources, all four beam models, image sizes 128 and 256.
+Sweeps: every tool, device and beam model once: `eep-sph` on `smoke_nosub` (it
+can't run on substations, see
+[methodology](methodology.md#beam-models-and-substations)), the other beams on
+both arrays. The data are noiseless, so calibration has to recover the
+simulated gains to within 5% and 5°. The beam benchmark uses 50 directions and
+one repeat.
 
 ## M: main benchmark
 
 Reference: `aa2_sub18_s`, 781 kHz bandwidth (one coarse channel), 120 s,
-1,000 sources, analytic beam, 4096-pixel image at 2″. 270 runs, 8 datasets,
+1,000 sources, analytic beam, 4096-pixel image at 2″. 266 runs, 8 datasets,
 86 GB.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Visibilities | Size |
@@ -62,8 +67,8 @@ Reference: `aa2_sub18_s`, 781 kHz bandwidth (one coarse channel), 120 s,
 
 Other sweeps, on the reference dataset:
 
-- calibration: 100 to 10,000 sources, all four beam models;
-- predict: 100 to 30,000 sources, all four beam models;
+- calibration: 100 to 10,000 sources, all four beam models (`eep-sph` on `aa2`);
+- predict: 100 to 30,000 sources, all four beam models (`eep-sph` on `aa2`);
 - beam evaluation: 10³ to 10⁵ directions;
 - imaging: image sizes 1024 to 8192 pixels, pixel scales 1″, 2″ and 8″;
 - gridding kernels: accuracy 10⁻³ to 10⁻⁵.

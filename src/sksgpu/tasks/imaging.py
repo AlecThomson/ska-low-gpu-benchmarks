@@ -11,7 +11,7 @@ dirty image in the run's setup.
 
 from __future__ import annotations
 
-from . import RunSpec, base_params, beam_names
+from . import RunSpec, base_params
 
 GRIDDERS = {
     # (tool label, device): wsclean args
@@ -97,7 +97,6 @@ def _degrid(point, ds, tool, device, gargs) -> RunSpec:
 
 
 def _aterm(cfg, point, ds, device) -> RunSpec:
-    names = beam_names(cfg, point["beam"])
     mode = "gpu" if device == "gpu" else "cpu"
     argv = [
         "wsclean",
@@ -112,8 +111,10 @@ def _aterm(cfg, point, ds, device) -> RunSpec:
         "-grid-with-beam",
         "-beam-aterm-update",
         str((cfg.tools.get("beam_cadence") or {}).get("time_interval_s", 120)),
-        "-beam-model",
-        str(names.get("everybeam") or "default"),
+        # No -beam-model: WSClean 3.8 accepts only Hamaker, Lobes, OskarDipole
+        # and OskarSphericalWave there, and for an OSKAR telescope EveryBeam's
+        # default is oskar_dipole_cos, the analytic beam (the planner skips the
+        # others).
         *_common(point, wgridder=False),
         "{ms}",
     ]

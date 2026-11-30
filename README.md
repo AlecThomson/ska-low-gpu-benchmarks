@@ -124,14 +124,20 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    `--sky catalogue`. Set `SKSGPU_FAINT=true` to add T-RECS sources below the
    catalogue's completeness limit ([details](docs/methodology.md#the-sky)).
 
-4. Run the smoke test. It simulates a tiny dataset, runs every task once and
-   prints a pass/fail table, in a few minutes:
+4. Run the smoke test. It simulates two tiny noiseless datasets, runs every
+   tool, device and beam model once, and checks the results (calibration must
+   recover the simulated gains):
 
    ```bash
    uv run sksgpu submit --step smoke
    ```
 
-   Or run it in an interactive GPU allocation:
+   This submits the simulation, then a CPU and a GPU job array that run at the
+   same time (CPU tools on CPU nodes, the CPUs their images are built for), then
+   a small job that writes the pass/fail table to `results/S/smoke.md`.
+
+   Or run it all in turn in an interactive GPU allocation (the CPU runs are
+   skipped if the node's CPU isn't the one the `cpu` images are built for):
 
    ```bash
    salloc -A <account> -p <gpu partition> --gres=gpu:1 -c 16 --mem=32G -t 1:00:00

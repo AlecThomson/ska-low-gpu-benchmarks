@@ -39,7 +39,7 @@ def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
             "--n-station-dirs",
             str(max(1, n_dir // 5)),
             "--repeats",
-            "5",
+            str(int(point.get("beam_repeats", 5))),
             "--json",
             "{out}/beam.json",
         ]
@@ -52,7 +52,12 @@ def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
                 task=TASK,
                 tool="ska_benchmark",
                 device=dev,
-                params={"n_dir": n_dir, "freq_hz": freq, "n_station_elements": 256},
+                params={
+                    "n_dir": n_dir,
+                    "freq_hz": freq,
+                    "n_station_elements": 256,
+                    "repeats": int(point.get("beam_repeats", 5)),
+                },
                 argv=argv,
                 container="python",
                 dataset=None,

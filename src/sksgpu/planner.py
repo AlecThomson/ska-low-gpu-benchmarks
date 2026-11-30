@@ -9,17 +9,20 @@ belong to (``RunSpec`` params stay the same, so the run id is shared).
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 from .datasets import Dataset, resolve_dataset
 from .runner import RunSpec
 from .tasks import beam, calibrate, imaging, io_baseline, kernels, predict
 
+log = logging.getLogger(__name__)
+
 # sweep name in sizes.yaml -> (spec builder, axes that matter for it)
 TASKS = {
     "calibrate": (calibrate.specs, ("array", "bandwidth_hz", "duration_s", "n_src", "beam")),
     "predict": (predict.specs, ("array", "bandwidth_hz", "duration_s", "n_src", "beam")),
-    "beam": (beam.specs, ("n_dir", "bandwidth_hz")),
+    "beam": (beam.specs, ("n_dir", "bandwidth_hz", "beam_repeats")),
     "imaging": (
         imaging.specs,
         (
@@ -78,7 +81,9 @@ def sweep_points(tier: dict, task: str) -> list[dict]:  # noqa: C901
     for axis, values in [("reference", [None])] + list(sweeps.items()):
         for v in values:
             p = dict(ref)
-            if axis != "reference":
+            if isinstance(v, dict):  # a value that sets several axes, e.g. {beam: eep-sph, array: aa2}
+                p.update(v)
+            elif axis != "reference":
                 p[axis] = v
             k = key(p)
             if k in seen:
@@ -87,6 +92,28 @@ def sweep_points(tier: dict, task: str) -> list[dict]:  # noqa: C901
                 seen[k] = len(points)
                 points.append((p, [axis]))
     return [{**p, "_axes": axes} for p, axes in points]
+
+
+def supported(cfg, task: str, point: dict) -> bool:
+    """Combinations the tools can't run correctly, left out of every plan:
+
+    * eep-sph on an array with substations: the FEKO model has a pattern per
+      element of a full 256-element station, and a substation's elements don't
+      say which ones they are (hyperbeam refuses; EveryBeam would silently use
+      elements 0..n-1).
+    * a-terms with a beam other than analytic: WSClean 3.8 can only select
+      EveryBeam's default element model for an OSKAR telescope.
+    """
+    _, relevant = TASKS[task]
+    beam_model = point.get("beam") if "beam" in relevant else None
+    has_subs = "array" in relevant and (cfg.variant(point["array"]) or {}).get("substations")
+    if beam_model == "eep-sph" and has_subs:
+        log.info("%s: skipping eep-sph on %s (has substations)", task, point["array"])
+        return False
+    if task == "imaging_aterm" and beam_model not in (None, "analytic"):
+        log.info("imaging_aterm: skipping beam %s (WSClean 3.8 can't select it)", beam_model)
+        return False
+    return True
 
 
 def build_plan(cfg, tier_name: str, tasks: list[str] | None = None, device: str | None = None) -> Plan:
@@ -101,6 +128,8 @@ def build_plan(cfg, tier_name: str, tasks: list[str] | None = None, device: str 
         builder, relevant = TASKS[task]
         for point in sweep_points(tier, task):
             axes = point.pop("_axes")
+            if not supported(cfg, task, point):
+                continue
             ds = resolve_dataset(cfg, point)
             # Record only the axes this task depends on, so e.g. the image size
             # doesn't distinguish calibration runs.
