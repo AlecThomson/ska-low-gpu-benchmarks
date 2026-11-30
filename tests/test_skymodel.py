@@ -75,3 +75,87 @@ def test_check_columns(cfg):
     names = [v for v in cfg.skymodel["columns"].values() if v]
     assert check_columns(cfg.skymodel, names) == []
     assert check_columns(cfg.skymodel, names[1:]) == [names[0]]
+
+
+def _band_catalogue(tmp_path, n=400, curved=False, errors=True):
+    """A catalogue with sub-band fluxes (GLEAM-X style) and known spectra."""
+    from astropy.table import Table
+
+    rng = np.random.default_rng(7)
+    t = Table()
+    t["Name"] = [f"b{i}" for i in range(n)]
+    t["RA"] = rng.uniform(0, 10, n)
+    t["Dec"] = rng.uniform(-30, -20, n)
+    s0 = rng.uniform(0.1, 5, n)
+    alpha = rng.normal(-0.7, 0.3, n)
+    q = rng.normal(0, 0.2, n) if curved else np.zeros(n)
+    t["Fwide"] = s0
+    t["a"], t["b"], t["pa"] = np.full(n, 130.0), np.full(n, 110.0), np.zeros(n)
+    t["psfa"], t["psfb"] = np.full(n, 120.0), np.full(n, 100.0)
+    for mhz in (76, 99, 122, 151, 181, 204, 227):
+        x = np.log(mhz / 200.0)
+        flux = s0 * np.exp(alpha * x + q * x**2)
+        t[f"F{mhz:03d}"] = flux
+        if errors:
+            t[f"e_F{mhz:03d}"] = 0.01 * flux
+    t["F076"][:5] = np.nan  # a few missing bands
+    t["F099"][:5] = -1.0
+    path = tmp_path / "bands.fits"
+    t.write(path)
+    return path, alpha, q
+
+
+def _band_cfg(cfg, path, fit="power_law", errors=True):
+    return {
+        **cfg.skymodel,
+        "catalogue": str(path),
+        "format": "fits",
+        "hdu": 1,
+        "ref_freq_hz": 200e6,
+        "point_below_arcsec": 0.0,
+        "columns": {
+            "name": "Name",
+            "ra_deg": "RA",
+            "dec_deg": "Dec",
+            "flux_jy": "Fwide",
+            "ref_freq_hz": None,
+            "alpha": None,
+            "curvature": None,
+            "major_arcsec": "a",
+            "minor_arcsec": "b",
+            "pa_deg": "pa",
+            "psf_major_arcsec": "psfa",
+            "psf_minor_arcsec": "psfb",
+        },
+        "spectral_fit": {
+            "band_flux_pattern": r"^F(\d{3})$",
+            "band_error_prefix": "e_" if errors else None,
+            "fit": fit,
+        },
+    }
+
+
+def test_spectral_fit_from_sub_bands(tmp_path, cfg):
+    path, alpha, _ = _band_catalogue(tmp_path)
+    scfg = _band_cfg(cfg, path)
+    assert check_columns(scfg, ["Name", "RA", "Dec", "Fwide", "a", "b", "pa", "psfa", "psfb", "F076"]) == []
+    assert (
+        "band_flux_pattern"
+        in check_columns(scfg, ["Name", "RA", "Dec", "Fwide", "a", "b", "pa", "psfa", "psfb"])[0]
+    )
+    sky, meta = load_catalogue(scfg)
+    assert np.allclose(sky.alpha, alpha, atol=1e-6) and np.all(sky.curvature == 0)
+    assert meta["n_spectral_fits"] == 400
+    # Sizes are deconvolved by the PSF: sqrt(130^2 - 120^2) = 50, sqrt(110^2 - 100^2) ~ 45.8.
+    assert np.allclose(sky.major_arcsec, 50.0) and np.allclose(sky.minor_arcsec, np.sqrt(110**2 - 100**2))
+
+
+def test_spectral_fit_curved_and_without_errors(tmp_path, cfg):
+    path, alpha, q = _band_catalogue(tmp_path, curved=True, errors=False)
+    sky, meta = load_catalogue(_band_cfg(cfg, path, fit="curved", errors=False))
+    assert np.allclose(sky.alpha, alpha, atol=1e-6) and np.allclose(sky.curvature, q, atol=1e-6)
+    # Too few valid bands: the default index, no curvature.
+    scfg = _band_cfg(cfg, path, fit="curved", errors=False)
+    scfg["spectral_fit"]["min_bands"] = 8
+    sky, meta = load_catalogue(scfg)
+    assert meta["n_spectral_fits"] == 0 and np.allclose(sky.alpha, scfg["default_alpha"])

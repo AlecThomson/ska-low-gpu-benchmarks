@@ -95,7 +95,91 @@ def _column(table, name: str | None, n: int, default: float = 0.0, scale: float 
 def check_columns(cfg: dict, colnames: list[str]) -> list[str]:
     """Return the configured column names missing from ``colnames`` (schema only, no data)."""
     wanted = [v for v in (cfg.get("columns") or {}).values() if v]
-    return [c for c in wanted if c not in colnames]
+    missing = [c for c in wanted if c not in colnames]
+    fit = cfg.get("spectral_fit") or {}
+    if fit.get("band_flux_pattern") and not band_columns(colnames, fit):
+        missing.append(f"(no columns match spectral_fit.band_flux_pattern {fit['band_flux_pattern']!r})")
+    return missing
+
+
+def band_columns(colnames: list[str], fit: dict) -> dict[float, tuple[str, str | None]]:
+    """Sub-band flux columns: {frequency in Hz: (flux column, error column or None)}.
+
+    ``band_flux_pattern`` is a regular expression whose first group is the
+    band's frequency in MHz (e.g. ``^Fint(\\d{3})$``); ``band_error_prefix``
+    (e.g. ``e_``) names each band's error column.
+    """
+    import re
+
+    pattern = re.compile(fit["band_flux_pattern"])
+    prefix = fit.get("band_error_prefix")
+    out = {}
+    for c in colnames:
+        m = pattern.match(c)
+        if m:
+            err = f"{prefix}{c}" if prefix and f"{prefix}{c}" in colnames else None
+            out[float(m.group(1)) * 1e6] = (c, err)
+    return dict(sorted(out.items()))
+
+
+def fit_spectra(
+    table, fit: dict, ref_freq_hz: np.ndarray, default_alpha: float, chunk: int = 200_000
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """Spectral index (and curvature) per source from sub-band fluxes.
+
+    Weighted least squares of ln S = c + alpha x + q x^2, x = ln(nu / ref_freq),
+    with weights (S / sigma)^2 when band errors exist. ``fit: power_law``
+    (default) fits alpha only; ``fit: curved`` fits q too. Sources with fewer
+    than ``min_bands`` positive fluxes (3, or 4 for curved), or a fit outside
+    |alpha| < 5, keep ``default_alpha`` and no curvature. Returns alpha,
+    curvature and the number of sources fitted.
+    """
+    bands = band_columns(list(table.colnames), fit)
+    curved = fit.get("fit", "power_law") == "curved"
+    n_par = 3 if curved else 2
+    min_bands = int(fit.get("min_bands", n_par + 1))
+    freqs = np.array(list(bands))
+    have_errors = all(e for _, e in bands.values())
+    n = len(table)
+    alpha = np.full(n, float(default_alpha))
+    q = np.zeros(n)
+    fitted = 0
+    for start in range(0, n, chunk):
+        stop = min(n, start + chunk)
+        s = np.column_stack(
+            [
+                np.ma.filled(np.ma.asarray(table[c][start:stop], dtype=float), np.nan)
+                for c, _ in bands.values()
+            ]
+        )
+        if have_errors:
+            e = np.column_stack(
+                [
+                    np.ma.filled(np.ma.asarray(table[e][start:stop], dtype=float), np.nan)
+                    for _, e in bands.values()
+                ]
+            )
+            ok = np.isfinite(s) & (s > 0) & np.isfinite(e) & (e > 0)
+            # Weights 1/sigma_lnS^2 = (S/sigma)^2, capped so one band can't dominate.
+            w = np.where(ok, np.minimum((np.where(ok, s, 1.0) / np.where(ok, e, 1.0)) ** 2, 1e6), 0.0)
+        else:
+            ok = np.isfinite(s) & (s > 0)
+            w = ok.astype(float)
+        x = np.log(freqs[None, :] / ref_freq_hz[start:stop, None])
+        y = np.log(np.where(ok, s, 1.0))
+        basis = [np.ones_like(x), x] + ([x**2] if curved else [])
+        a = np.einsum("nb,inb,jnb->nij", w, np.array(basis), np.array(basis))
+        b = np.einsum("nb,inb,nb->ni", w, np.array(basis), y)
+        a += np.eye(n_par)[None] * 1e-9 * (np.trace(a, axis1=1, axis2=2)[:, None, None] + 1.0)
+        sol = np.linalg.solve(a, b[..., None])[..., 0]
+        good = (ok.sum(axis=1) >= min_bands) & np.isfinite(sol).all(axis=1) & (np.abs(sol[:, 1]) < 5)
+        if curved:
+            good &= np.abs(sol[:, 2]) < 5
+        alpha[start:stop] = np.where(good, sol[:, 1], alpha[start:stop])
+        if curved:
+            q[start:stop] = np.where(good, sol[:, 2], 0.0)
+        fitted += int(good.sum())
+    return alpha, q, fitted
 
 
 def catalogue_colnames(cfg: dict) -> list[str]:
@@ -151,8 +235,24 @@ def load_catalogue(cfg: dict) -> tuple[SkyModel, dict]:
         u_jy=col("u_jy"),
         v_jy=col("v_jy"),
     )
+    # Fitted sizes include the PSF: deconvolve if its size is given.
+    if cols.get("psf_major_arcsec"):
+        pmaj = col("psf_major_arcsec", scale=units.get("major", 1.0))
+        pmin = (
+            col("psf_minor_arcsec", scale=units.get("minor", 1.0)) if cols.get("psf_minor_arcsec") else pmaj
+        )
+        sky.major_arcsec = np.sqrt(np.clip(sky.major_arcsec**2 - pmaj**2, 0, None))
+        sky.minor_arcsec = np.sqrt(np.clip(sky.minor_arcsec**2 - pmin**2, 0, None))
+    fit = cfg.get("spectral_fit") or {}
+    n_fit = None
+    if fit.get("band_flux_pattern"):
+        sky.alpha, sky.curvature, n_fit = fit_spectra(
+            table, fit, sky.ref_freq_hz, float(cfg.get("default_alpha", -0.8))
+        )
     sky = clean(sky, cfg)
     meta = {"catalogue_sha256": file_sha256(path), "n_rows": n, **sky.stats()}
+    if n_fit is not None:
+        meta["n_spectral_fits"] = n_fit
     log.info("catalogue loaded: %d rows, %d usable components", n, len(sky))
     return sky, meta
 
