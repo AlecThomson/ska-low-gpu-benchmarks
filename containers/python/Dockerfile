@@ -54,10 +54,11 @@ RUN if [[ "${GPU}" == cuda ]]; then \
 # (Not imported here: without a GPU driver that's only a test of the build
 # machine. containers/smoke.sh imports everything in the finished image.)
 
-# hyperbeam with the SKA-Low models. With an explicit --target, RUSTFLAGS
+# hyperbeam with the SKA-Low models, linked to Ubuntu's shared HDF5 (the bundled
+# static one has no zlib for gzip-compressed beam files). With an explicit --target, RUSTFLAGS
 # apply to hyperbeam but not to build scripts (which run on the build machine).
 COPY --from=hyperbeam-src / /src/mwa_hyperbeam
-RUN features="python,hdf5-static" \
+RUN features="python" \
  && if [[ "${GPU}" == cuda ]]; then \
         features="${features},cuda"; \
         export HYPERBEAM_CUDA_COMPUTE="${CUDA_ARCH%%;*}"; \

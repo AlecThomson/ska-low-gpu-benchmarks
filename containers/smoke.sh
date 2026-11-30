@@ -108,6 +108,9 @@ case "${name}" in
         ;;
     hyperdrive | hyperdrive-opt)
         check "hyperdrive" "hyperdrive" hyperdrive --version
+        # The shared HDF5 (with deflate), not a bundled static one without zlib,
+        # which can't read the gzip-compressed SKA-Low EEP grid.
+        check "hyperdrive links the shared HDF5" "libhdf5" ldd /opt/hyperdrive/bin/hyperdrive
         ;;
     python)
         check "Python modules" "" python -c "import numpy, h5py, yaml, casadata, ducc0, everybeam, mwa_hyperbeam
@@ -120,6 +123,8 @@ print('numpy', numpy.__version__, 'ducc0', ducc0.__version__)"
                 python -c "import cupy, ska_sdp_func.grid_data; print('cupy', cupy.__version__)"
         fi
         check "ska_benchmark.py" "feko-dir" python /opt/mwa_hyperbeam/benches/ska_benchmark.py --help
+        check "hyperbeam links the shared HDF5" "libhdf5" \
+            sh -c 'find /opt/venv -name "mwa_hyperbeam*.so" -exec ldd {} +'
         ;;
     *)
         echo "unknown image ${name}"

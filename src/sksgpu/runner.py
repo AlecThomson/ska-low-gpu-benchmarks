@@ -244,6 +244,10 @@ def wrap_command(spec: RunSpec, argv: list[str], tools_cfg: dict) -> list[str]:
         for b in ap.get("binds") or []:
             if "${" not in b:
                 flags += ["-B", b]
+        # EveryBeam finds its data via EVERYBEAM_DATADIR, else CONDA_PREFIX or
+        # VIRTUAL_ENV, which apptainer passes in from the host: pin it to the image's.
+        for k, v in (ap.get("env") or {"EVERYBEAM_DATADIR": "/opt/everybeam/share/everybeam"}).items():
+            flags += ["--env", f"{k}={v}"]
         cmd = [ap.get("binary", "apptainer"), "exec", *flags, sif, *cmd]
     return cmd
 
@@ -330,6 +334,7 @@ class RunContext:
     warmup: int = 1
     dry_run: bool = False
     extra: dict = field(default_factory=dict)  # placeholder values (skymodel dir, beam data, ...)
+    timeout_s: float | None = None  # per-run timeout (default: cluster.timeout_s)
 
 
 def done_run_ids(results_file: Path, repeats: int) -> set[str]:
@@ -362,6 +367,90 @@ def _parse_gnu_time(stderr_tail: str) -> dict:
     return out
 
 
+def memory_limit_bytes() -> int | None:
+    """The job's memory limit: the smaller of Slurm's --mem and this process's cgroup limit."""
+    limits = []
+    mb = os.environ.get("SLURM_MEM_PER_NODE", "")
+    if mb.isdigit():
+        limits.append(int(mb) << 20)
+    with contextlib.suppress(OSError):
+        for line in Path("/proc/self/cgroup").read_text().splitlines():
+            hier, controllers, path = (line.split(":", 2) + ["", ""])[:3]
+            if hier == "0":  # cgroup v2
+                f = Path("/sys/fs/cgroup") / path.lstrip("/") / "memory.max"
+            elif "memory" in controllers.split(","):  # cgroup v1
+                f = Path("/sys/fs/cgroup/memory") / path.lstrip("/") / "memory.limit_in_bytes"
+            else:
+                continue
+            with contextlib.suppress(OSError):
+                text = f.read_text().strip()
+                if text.isdigit() and int(text) < 1 << 60:
+                    limits.append(int(text))
+    return min(limits) if limits else None
+
+
+def session_rss(sid: int) -> int:
+    """Resident memory (bytes) of every process in session ``sid``, from /proc."""
+    page = os.sysconf("SC_PAGE_SIZE")
+    total = 0
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{d}/stat").read_text()
+            fields = stat[stat.rindex(")") + 2 :].split()  # state ppid pgrp session ...
+            if int(fields[3]) != sid:
+                continue
+            total += int(Path(f"/proc/{d}/statm").read_text().split()[1]) * page
+        except (OSError, ValueError, IndexError):
+            continue
+    return total
+
+
+def _kill_group(pgid: int, grace: float = 5.0) -> None:
+    """SIGTERM a process group, then SIGKILL whatever is left after ``grace`` seconds."""
+    import signal
+
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGTERM)
+        deadline = time.monotonic() + grace
+        while time.monotonic() < deadline:
+            os.killpg(pgid, 0)  # raises ProcessLookupError once the group is gone
+            time.sleep(0.1)
+        os.killpg(pgid, signal.SIGKILL)
+
+
+def run_guarded(cmd, *, env, cwd, stdout, timeout: float | None, mem_limit: int | None, poll: float = 0.5):
+    """Run ``cmd`` in its own session; kill the whole session if it runs past ``timeout``
+    or its processes together exceed ``mem_limit`` bytes. Returns (exit code or "oom" /
+    "timeout", peak RSS in bytes or None)."""
+    proc = subprocess.Popen(
+        cmd, env=env, cwd=cwd, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True
+    )
+    t0 = time.monotonic()
+    peak = 0
+    reason = None
+    while True:
+        try:
+            code = proc.wait(timeout=poll)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        if mem_limit:
+            rss = session_rss(proc.pid)
+            peak = max(peak, rss)
+            if rss > mem_limit:
+                reason = "oom"
+        if reason is None and timeout and time.monotonic() - t0 > timeout:
+            reason = "timeout"
+        if reason:
+            _kill_group(proc.pid)
+            proc.wait()
+            break
+    _kill_group(proc.pid, grace=1.0)  # anything the tool left running in its session
+    return (reason or code), (peak or None)
+
+
 def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | None = None) -> list[dict]:
     """Run one spec (warm-up + repeats). Returns the records written."""
     from . import parsers, validate
@@ -386,7 +475,9 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
     env = {**os.environ, **thread_env(threads), **{k: str(v).format_map(values) for k, v in spec.env.items()}}
     vendor = cfg.tools.get("gpu_vendor", "nvidia")
     host = host_info(vendor)
-    timeout = float(cluster.get("timeout_s", 21600))
+    timeout = float(ctx.timeout_s or cluster.get("timeout_s", 21600))
+    limit = memory_limit_bytes()
+    mem_limit = int(limit * float(cluster.get("mem_fraction", 0.9))) if limit else None
     records = []
     total = ctx.warmup + ctx.repeats
     for i in range(total):
@@ -397,22 +488,33 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
         load_before = loadavg_1m()
         e0 = rapl_energy_uj()
         t0 = time.perf_counter()
+        log.info(
+            "%s %s starting %s",
+            spec.run_id,
+            "warmup" if is_warmup else f"repeat {i - ctx.warmup}",
+            spec.label(),
+        )
+        peak = None
         with GpuSampler(vendor) as sampler, open(log_file, "w") as lf:
             try:
-                proc = subprocess.run(
+                code, peak = run_guarded(
                     _time_wrapper() + cmd,
                     env=env,
                     cwd=out_dir,
                     stdout=lf,
-                    stderr=subprocess.STDOUT,
                     timeout=timeout,
+                    mem_limit=mem_limit,
                 )
-                code = proc.returncode
-            except subprocess.TimeoutExpired:
-                code = -9
             except FileNotFoundError as exc:
                 lf.write(f"\n[sksgpu] {exc}\n")
                 code = 127
+            if code in ("oom", "timeout"):
+                what = (
+                    f"used more than {mem_limit / 2**30:.1f} GiB (runner.mem_fraction of the job's memory)"
+                    if code == "oom"
+                    else f"ran longer than {timeout:.0f} s"
+                )
+                lf.write(f"\n[sksgpu] killed: the run {what}\n")
         wall = time.perf_counter() - t0
         e1 = rapl_energy_uj()
         load_after = loadavg_1m()
@@ -431,6 +533,7 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
             "status": "ok" if code == 0 else "failed",
             "exit_code": code,
             "wall_s": wall,
+            "peak_rss_gb": round(peak / 2**30, 2) if peak else None,
             "internal": internal,
             **_parse_gnu_time(text[-4000:]),
             "gpu": sampler.summary() if spec.device == "gpu" else None,

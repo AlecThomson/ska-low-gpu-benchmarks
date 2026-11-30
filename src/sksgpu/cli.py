@@ -476,6 +476,7 @@ def run_plan(
         repeats=reps,
         warmup=warm,
         dry_run=dry_run,
+        timeout_s=(cfg.cluster.get("timeout_s_tiers") or {}).get(tier),
     )
     done = set() if dry_run else done_run_ids(ctx.results_file, reps)
     stager = Stager(cfg.storage, dry_run=dry_run)

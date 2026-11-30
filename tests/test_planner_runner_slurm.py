@@ -63,6 +63,16 @@ def test_plan_smoke_tier(cfg, env_dirs):
     hd = [sp for sp in plan.specs if sp.tool.startswith("hyperdrive")]
     assert {sp.device for sp in hd} == {"cpu", "gpu"}
     assert not [sp for sp in hd if "--cpu" in sp.argv]
+    # DP3's CUDA solver takes dual visibilities only.
+    for sp in dp3:
+        want = "dual" if sp.device == "gpu" else "full"
+        assert f"ddecal.datause={want}" in sp.argv and sp.params["datause"] == want
+    # DP3 is told where the EEP data are, rather than relying on EveryBeam's default.
+    data = {"eep-grid": "{eep_grid_file}", "eep-sph": "{feko_dir}"}
+    for sp in plan.specs:
+        if sp.tool == "dp3" and sp.params.get("beam") in data:
+            step = "ddecal" if sp.task == "calibrate" else "predict"
+            assert f"{step}.coefficients_path={data[sp.params['beam']]}" in sp.argv
 
 
 def test_execute_records_and_resume(tmp_path, cfg):
@@ -106,3 +116,65 @@ def test_slurm_array_requires_account(cfg, env_dirs, monkeypatch, tmp_path):
     assert "#SBATCH --account=abc123" in text
     assert "#SBATCH --gres=gpu:1" in text
     assert "--shard ${SLURM_ARRAY_TASK_ID}/" in text
+
+
+def test_containers_get_everybeam_datadir():
+    from sksgpu.runner import wrap_command
+
+    spec = RunSpec("calibrate", "dp3", "cpu", {}, ["DP3"], container="astron")
+    cmd = wrap_command(spec, ["DP3"], {"containers": {"astron": "/x/astron.sif"}})
+    i = cmd.index("--env")
+    assert cmd[i + 1] == "EVERYBEAM_DATADIR=/opt/everybeam/share/everybeam" and cmd[-2:] == [
+        "/x/astron.sif",
+        "DP3",
+    ]
+
+
+def test_run_guarded_kills_a_run_over_its_memory_limit(tmp_path):
+    from sksgpu.runner import run_guarded
+
+    hog = [sys.executable, "-c", "import time; x = bytearray(300 << 20); time.sleep(30)"]
+    with open(tmp_path / "log", "w") as f:
+        code, peak = run_guarded(hog, env=None, cwd=tmp_path, stdout=f, timeout=60, mem_limit=100 << 20)
+    assert code == "oom" and peak > 100 << 20
+
+
+def test_run_guarded_timeout_kills_the_whole_session(tmp_path):
+    import time
+    from pathlib import Path
+
+    from sksgpu.runner import run_guarded
+
+    marker = tmp_path / "grandchild.pid"
+    # The grandchild would outlive a plain subprocess timeout (only the child is killed).
+    cmd = ["sh", "-c", f"sleep 60 & echo $! > {marker}; wait"]
+    with open(tmp_path / "log", "w") as f:
+        code, _ = run_guarded(cmd, env=None, cwd=tmp_path, stdout=f, timeout=1, mem_limit=None)
+    assert code == "timeout"
+    pid = int(marker.read_text())
+    time.sleep(0.2)
+    stat = Path(f"/proc/{pid}/stat")
+    alive = stat.exists() and "Z" not in stat.read_text().split(")")[1][:3]
+    assert not alive
+
+
+def test_out_of_memory_run_is_recorded_and_the_next_runs(tmp_path, cfg, monkeypatch):
+    from sksgpu import runner
+
+    monkeypatch.setattr(runner, "memory_limit_bytes", lambda: 100 << 20)
+    ctx = RunContext(
+        cfg=cfg, results_file=tmp_path / "r.jsonl", log_dir=tmp_path / "logs", repeats=1, warmup=0
+    )
+    hog = RunSpec(
+        "unit",
+        "hog",
+        "cpu",
+        {"n": 1},
+        [sys.executable, "-c", "x = bytearray(300 << 20); import time; time.sleep(30)"],
+    )
+    ok = RunSpec("unit", "ok", "cpu", {"n": 2}, [sys.executable, "-c", "print(1)"])
+    first = execute(hog, ctx, {})
+    second = execute(ok, ctx, {})
+    assert first[0]["status"] == "failed" and first[0]["exit_code"] == "oom" and first[0]["peak_rss_gb"]
+    assert "[sksgpu] killed" in (tmp_path / "logs" / hog.run_id / "repeat0.log").read_text()
+    assert second[0]["status"] == "ok"

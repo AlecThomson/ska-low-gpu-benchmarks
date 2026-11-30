@@ -105,6 +105,11 @@ cluster:
   shards: 8                   # job-array size per device
   modules: ${SKSGPU_MODULES:-}   # `module load`ed in every job (space-separated), e.g. apptainer
   timeout_s: 21600            # per-run timeout inside a job
+  timeout_s_tiers: {S: 900}   # shorter per-run timeouts by tier (the smoke test)
+  # A run whose processes together use more than this fraction of the job's
+  # memory (Slurm --mem / the job's cgroup) is killed and recorded as
+  # exit_code "oom", so the job carries on with the next run.
+  mem_fraction: 0.9
   # Where job scripts `cd` to. `auto` mirrors the code to <storage.archive>/code
   # when `sksgpu probe` found the compute nodes can't see this clone (e.g. it's
   # in a $HOME they don't mount); `always` / `never` force it.

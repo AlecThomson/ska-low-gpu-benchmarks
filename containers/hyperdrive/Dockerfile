@@ -18,11 +18,14 @@ WORKDIR /src/hyperdrive
 #   own submodule (EVERYBEAM_CXXFLAGS).
 # - With an explicit --target, RUSTFLAGS apply to hyperdrive itself but not to
 #   build scripts, which run on the build machine (whose CPU may differ).
-# - Bundled HDF5 and cfitsio keep default flags: they run small programs while
-#   they build and aren't hot paths.
+# - HDF5 is Ubuntu's shared library (no hdf5-static): the bundled static build
+#   has no zlib, so it can't read gzip-compressed beam files (the SKA-Low EEP
+#   grid is), and EveryBeam in the same process already uses the shared one.
+# - Bundled cfitsio keeps default flags: it runs small programs while it
+#   builds and isn't a hot path.
 # - hyperdrive and hyperbeam take a single compute capability, e.g. 90.
 RUN test -n "${MARCH}" \
- && features="everybeam,hdf5-static,cfitsio-static" \
+ && features="everybeam,cfitsio-static" \
  && if [[ "${GPU}" == cuda ]]; then \
         features="cuda,${features}"; \
         export HYPERDRIVE_CUDA_COMPUTE="${CUDA_ARCH%%;*}" HYPERBEAM_CUDA_COMPUTE="${CUDA_ARCH%%;*}"; \

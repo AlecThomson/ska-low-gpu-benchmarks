@@ -8,11 +8,31 @@ mirroring what those commits did to IterativeDiagonalSolver:
 - 76d69204 (2026-04-30): ApplyConstraints() no longer fills a SolveResult;
   the result (iterations, constraint results) comes from MakeResult();
 - NSolutions() is now NSubSolutions().
+It also fixes SolverFactory, which created the CUDA solver only for
+datause=full although it implements dual (diagonal) visibilities only, so
+every GPU solve threw "Full-visibility solver called for a solver that does
+not support full-visibility solving". Run it with ddecal.datause=dual.
 Applied by containers/astron/Dockerfile; drop it once upstream DP3 has the fix.
 
+diff --git a/ddecal/SolverFactory.cc b/ddecal/SolverFactory.cc
+index bd21aa7..dddcc47 100644
+--- a/ddecal/SolverFactory.cc
++++ b/ddecal/SolverFactory.cc
+@@ -89,7 +89,8 @@ std::unique_ptr<SolverBase> CreateDiagonalSolver(SolverAlgorithm algorithm,
+   if (settings.use_gpu) {
+     switch (algorithm) {
+       case SolverAlgorithm::kDirectionIterative:
+-        if (settings.solver_data_use == SolverDataUse::kFull)
++        // The CUDA solver implements dual (diagonal) visibilities only.
++        if (settings.solver_data_use == SolverDataUse::kDual)
+           return std::make_unique<
+               IterativeDiagonalSolverCuda<aocommon::MC2x2FDiag>>(
+               settings.keep_host_buffers);
+diff --git a/ddecal/gain_solvers/IterativeDiagonalSolverCuda.cc b/ddecal/gain_solvers/IterativeDiagonalSolverCuda.cc
+index 6d0baef..9d60544 100644
 --- a/ddecal/gain_solvers/IterativeDiagonalSolverCuda.cc
 +++ b/ddecal/gain_solvers/IterativeDiagonalSolverCuda.cc
-@@ -319,13 +319,11 @@
+@@ -319,13 +319,11 @@ template <typename VisMatrix>
  void IterativeDiagonalSolverCuda<VisMatrix>::PostProcessing(
      size_t& iteration, double time, bool has_previously_converged,
      bool& has_converged, bool& constraints_satisfied, bool& done,
@@ -29,7 +49,7 @@ Applied by containers/astron/Dockerfile; drop it once upstream DP3 has the fix.
  
    double avg_squared_diff;
    has_converged =
-@@ -342,15 +340,13 @@
+@@ -342,15 +340,13 @@ void IterativeDiagonalSolverCuda<VisMatrix>::PostProcessing(
  template <typename VisMatrix>
  SolverBase::SolveResult IterativeDiagonalSolverCuda<VisMatrix>::Solve(
      const SolveData<VisMatrix>& data,
@@ -46,7 +66,7 @@ Applied by containers/astron/Dockerfile; drop it once upstream DP3 has the fix.
  
    /*
     * Allocate buffers
-@@ -441,7 +437,7 @@
+@@ -441,7 +437,7 @@ SolverBase::SolveResult IterativeDiagonalSolverCuda<VisMatrix>::Solve(
        // Start iteration (dtod copies and kernel execution only)
        PerformIteration<VisMatrix>(
            phase_only, step_size, channel_block_data, *execute_stream_,
@@ -55,7 +75,7 @@ Applied by containers/astron/Dockerfile; drop it once upstream DP3 has the fix.
            gpu_buffers_.solution_map[buffer_id],
            gpu_buffers_.solutions[buffer_id],
            gpu_buffers_.next_solutions[buffer_id],
-@@ -475,21 +471,13 @@
+@@ -475,21 +471,13 @@ SolverBase::SolveResult IterativeDiagonalSolverCuda<VisMatrix>::Solve(
      // CPU-only postprocessing
      nvtxRangeId_t nvtx_range_cpu = nvtxRangeStart("CPU");
      PostProcessing(iteration, time, has_previously_converged, has_converged,
@@ -80,9 +100,11 @@ Applied by containers/astron/Dockerfile; drop it once upstream DP3 has the fix.
  }
  
  template class IterativeDiagonalSolverCuda<aocommon::MC2x2F>;
+diff --git a/ddecal/gain_solvers/IterativeDiagonalSolverCuda.h b/ddecal/gain_solvers/IterativeDiagonalSolverCuda.h
+index 4aff5f4..431d293 100644
 --- a/ddecal/gain_solvers/IterativeDiagonalSolverCuda.h
 +++ b/ddecal/gain_solvers/IterativeDiagonalSolverCuda.h
-@@ -21,8 +21,7 @@
+@@ -21,8 +21,7 @@ class IterativeDiagonalSolverCuda final : public SolverBase {
   public:
    IterativeDiagonalSolverCuda(bool keep_buffers = false);
    SolveResult Solve(const SolveData<VisMatrix>& data,
@@ -92,7 +114,7 @@ Applied by containers/astron/Dockerfile; drop it once upstream DP3 has the fix.
  
    size_t NSolutionPolarizations() const override { return 2; }
  
-@@ -44,11 +43,9 @@
+@@ -44,11 +43,9 @@ class IterativeDiagonalSolverCuda final : public SolverBase {
    void PostProcessing(size_t& iteration, double time,
                        bool has_previously_converged, bool& has_converged,
                        bool& constraints_satisfied, bool& done,

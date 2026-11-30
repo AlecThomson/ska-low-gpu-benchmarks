@@ -37,6 +37,9 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
     # DP3 has a CUDA version of the diagonal direction-iterative solver only:
     # usegpu=true with another mode fails ("no GPU implementation").
     mode = cal.get("dp3_gpu_mode", "diagonal") if device == "gpu" else cal.get("mode", "fulljones")
+    # ...and that solver takes dual (XX, YY) visibilities only (datause=dual; the
+    # image's DP3 patch lets the factory create it for that).
+    datause = "dual" if device == "gpu" else "full"
     argv = [
         "DP3",
         "msin={ms}",
@@ -54,6 +57,7 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
         f"ddecal.tolerance={cal.get('stop_threshold', 1e-8)}",
         f"ddecal.solveralgorithm={cal.get('dp3_solver', 'directioniterative')}",
         f"ddecal.usegpu={'true' if device == 'gpu' else 'false'}",
+        f"ddecal.datause={datause}",
         # One direction holding every component (true DI calibration).
         "ddecal.onebeamperpatch=false",
     ]
@@ -63,12 +67,15 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
             "ddecal.beammode=default",
             f"ddecal.elementmodel={names['everybeam']}",
         ]
+        data = beam_data_placeholder(beam)
+        if data:  # the EEP grid file or the FEKO directory, not EveryBeam's default
+            argv += [f"ddecal.coefficients_path={data}"]
         argv += [str(a) for a in (cfg.tools.get("dp3_beam_args") or [])]
     return RunSpec(
         task=TASK,
         tool="dp3",
         device=device,
-        params={**base_params(point, ds), "solve_mode": mode},
+        params={**base_params(point, ds), "solve_mode": mode, "datause": datause},
         argv=argv,
         container="astron",
         dataset=ds.name,
