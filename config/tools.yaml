@@ -92,7 +92,7 @@ beam_cadence:
 # login node. Partitions, QOS and modules usually belong in config/site.yaml.
 #
 #   sksgpu submit --step smoke        one small GPU job running `sksgpu smoke`
-#   sksgpu submit --step sim          one GPU job simulating the tier's datasets
+#   sksgpu submit --step sim          a CPU job for the models, then one GPU array task per dataset
 #   sksgpu submit --tier M            the CPU and GPU benchmark job arrays
 #   sksgpu submit --step all          sim, then both arrays (they wait for the sim job)
 #
@@ -143,7 +143,8 @@ cluster:
   # Single jobs (smoke test, simulation, probes).
   jobs:
     smoke: {cpus_per_task: 16, mem: 32G, time: "01:00:00"}
-    sim: {cpus_per_task: 16, mem: 64G, time: "04:00:00"}
+    prep: {cpus_per_task: 8, mem: 32G, time: "01:00:00"}    # telescope and sky models, before the simulation
+    sim: {cpus_per_task: 16, mem: 64G, time: "08:00:00"}    # one dataset per GPU array task
     probe: {cpus_per_task: 1, mem: 2G, time: "00:05:00"}
     summary: {cpus_per_task: 1, mem: 4G, time: "00:15:00"}   # the smoke test's pass/fail table
 

@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -342,8 +343,38 @@ def cmd_oskar_ini(cfg: Config, args) -> int:
     return 0
 
 
+def sim_sky_sha(cfg: Config) -> str | None:
+    sky_file = sky_dir(cfg) / "sim.osm"
+    return hashlib.sha1(sky_file.read_bytes()).hexdigest()[:12] if sky_file.exists() else None
+
+
+def dataset_up_to_date(cfg: Config, tier: str, name: str, sky_sha: str | None) -> bool:
+    """Whether dataset ``name`` was simulated, checked and corrupted with the current sky
+    and the tier's corruption settings (its .done record)."""
+    done = dataset_path(cfg, name).with_suffix(".done")
+    if not done.exists():
+        return False
+    rec = json.loads(done.read_text() or "{}")
+    noise = (rec.get("corruption") or {}).get("noise_rms_jy")
+    corruption = tier_corruption(cfg, tier)
+    same_noise = noise is not None and float(noise) == float(corruption.get("noise_rms_jy", 0.0))
+    return bool(same_noise and sky_sha is not None and rec.get("sky_sha") == sky_sha)
+
+
+def datasets_to_simulate(cfg: Config, tier: str, tasks=None, force: bool = False) -> list[str]:
+    """The tier's datasets that need simulating, the costliest first (OSKAR's time goes
+    as stations x channels x timesteps: the station beams)."""
+    from .planner import build_plan
+
+    datasets = build_plan(cfg, tier, tasks=tasks).datasets
+    sha = sim_sky_sha(cfg)
+    todo = [n for n in datasets if force or not dataset_up_to_date(cfg, tier, n, sha)]
+    return sorted(todo, key=lambda n: -datasets[n].n_station * datasets[n].n_chan * datasets[n].n_time)
+
+
 def cmd_sim(cfg: Config, args) -> int:
-    """Simulate, corrupt and check every dataset the tier needs (skips finished ones)."""
+    """Simulate, corrupt and check every dataset the tier needs (skips finished ones),
+    or only those named with --dataset (one per GPU array task, from `submit`)."""
     from .planner import build_plan
     from .runner import RunContext, RunSpec, execute
     from .simulate import check_ms, corrupt_ms, save_report
@@ -362,18 +393,21 @@ def cmd_sim(cfg: Config, args) -> int:
     )
     failures = 0
     corruption = tier_corruption(cfg, args.tier)
-    sky_file = sky_dir(cfg) / "sim.osm"
-    sky_sha = hashlib.sha1(sky_file.read_bytes()).hexdigest()[:12] if sky_file.exists() else None
+    sky_sha = sim_sky_sha(cfg)
+    only = set(args.dataset or [])
+    unknown = only - set(plan.datasets)
+    if unknown:
+        log.error("not datasets of tier %s: %s", args.tier, ", ".join(sorted(unknown)))
+        return 1
     for name, ds in sorted(plan.datasets.items()):
+        if only and name not in only:
+            continue
         ms = dataset_path(cfg, name)
         done = ms.with_suffix(".done")
-        if done.exists() and not args.force:
-            rec = json.loads(done.read_text() or "{}")
-            noise = (rec.get("corruption") or {}).get("noise_rms_jy")
-            same_noise = noise is not None and float(noise) == float(corruption.get("noise_rms_jy", 0.0))
-            if same_noise and rec.get("sky_sha") == sky_sha:
-                log.info("dataset %s exists", name)
-                continue
+        if not args.force and dataset_up_to_date(cfg, args.tier, name, sky_sha):
+            log.info("dataset %s exists", name)
+            continue
+        if done.exists():
             log.info("dataset %s: its sky or corruption settings changed; simulating it again", name)
         ms.parent.mkdir(parents=True, exist_ok=True)
         if ms.exists():
@@ -635,16 +669,27 @@ def cmd_submit(cfg: Config, args) -> int:
             send(job, "sksgpu-smoke-summary.sbatch")
             print(f"the pass/fail table: {results_dir(cfg, 'S') / 'smoke.md'} (and the summary job's log)")
         elif step == "sim":
-            # Telescope and sky models are cheap and idempotent, so the job builds them too.
-            cmd = " && ".join(
-                [f"{exe} arrays --tier {tier}", f"{exe} sky --tier {tier}{sky}", f"{exe} sim --tier {tier}"]
-            )
-            job = slurm.single_job(cfg, "sim", "gpu", cmd, jobs_dir, tier=tier)
+            # One small CPU job builds the telescope and sky models (quick, idempotent);
+            # then each dataset still to simulate gets its own GPU array task, the
+            # costliest first, so they run side by side.
+            cmd = f"{exe} arrays --tier {tier} && {exe} sky --tier {tier}{sky}"
+            job = slurm.single_job(cfg, "prep", "cpu", cmd, jobs_dir, tier=tier)
             job.dependency = dependency
-            job_id = send(job, f"sksgpu-sim-{tier}.sbatch")
-            dependency = (
-                f"afterok:{job_id}" if job_id else ("afterok:<sim job id>" if args.dry_run else dependency)
-            )
+            prep_id = send(job, f"sksgpu-prep-{tier}.sbatch")
+            dependency = f"afterok:{prep_id or '<prep job id>'}"
+            todo = datasets_to_simulate(cfg, tier)
+            if todo:
+                names = " ".join(shlex.quote(n) for n in todo)
+                pick = '"${names[$SLURM_ARRAY_TASK_ID]}"'
+                cmd = f"names=({names}) && {exe} sim --tier {tier} --dataset {pick}"
+                job = slurm.single_job(cfg, "sim", "gpu", cmd, jobs_dir, tier=tier)
+                job.array, job.log = len(todo), str(jobs_dir / "%x-%A_%a.out")
+                job.dependency = dependency
+                sim_id = send(job, f"sksgpu-sim-{tier}.sbatch")
+                dependency = f"afterok:{sim_id or '<sim job id>'}"
+                print(f"simulating {len(todo)} datasets, one GPU task each: {', '.join(todo)}")
+            else:
+                print("every dataset is simulated already")
         elif step == "arrays":
             for dev in devices:
                 job = slurm.array_job(cfg, tier, dev, jobs_dir, tasks=args.task, sksgpu=exe)
@@ -869,11 +914,12 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
             name = j.get("name") or (rows[0]["name"] if rows else "")
             line, is_active = job_summary(rows, reasons, jid)
             active |= is_active
-            sim_pending |= is_active and "-sim-" in f"{name}-"
+            sim_pending |= is_active and any(k in f"{name}-" for k in ("-sim-", "-prep-"))
             out.append(f"  {jid:>10s}  {name:24s} {line}")
             for r in rows:
                 if r["state"] == "RUNNING":
-                    workers += 1 if r["task"] else 0  # array tasks run the benchmarks
+                    # Benchmark array tasks are the workers (not the simulation's).
+                    workers += 1 if r["task"] and "-sim-" not in f"{name}-" else 0
                     now = now_running(jobs_dir, jid, r["task"])
                     if now:
                         running[now[2]] = now[1]
@@ -914,7 +960,7 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
                 first += f", data residual {resid}" if resid is not None else ""
             out.append(f"  {r['run_id']}  {label(r)}  exit={r.get('exit_code')}  {first}")
     # Workers: the array tasks running, or, before any start, those submitted.
-    planned = sum(int(j.get("array") or 0) for j in jobs)
+    planned = sum(int(j.get("array") or 0) for j in jobs if "-sim-" not in f"{j.get('name')}-")
     n_workers = workers or planned or 1
     if active:
         # The smoke test runs each run once; other tiers add warm-ups and repeats.
@@ -1092,6 +1138,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = tiered("sim", cmd_sim, "simulate, corrupt and check datasets")
     sp.add_argument("--task", action="append")
     sp.add_argument("--cpu", action="store_true", help="simulate on the CPU")
+    sp.add_argument("--dataset", action="append", help="only this dataset (repeatable)")
     sp.add_argument("--force", action="store_true")
     sp.add_argument("--dry-run", action="store_true")
 
@@ -1131,7 +1178,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["arrays", "smoke", "sim", "all"],
         default="arrays",
         help="arrays: benchmark job arrays (default); smoke: the smoke test as one GPU job; "
-        "sim: telescope/sky models + simulation as one GPU job; all: sim, then the arrays",
+        "sim: telescope/sky models (a CPU job), then one GPU array task per dataset to simulate; "
+        "all: sim, then the arrays",
     )
     sp.add_argument("--task", action="append")
     sp.add_argument("--device", choices=["cpu", "gpu"], help="only this device's array")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -171,13 +172,32 @@ def test_submit_all_dry_run(cfg, tmp_path, monkeypatch, capsys):
         monkeypatch.delenv(k, raising=False)
     assert main(["--env-file", str(env), "submit", "--tier", "S", "--step", "all", "--dry-run"]) == 0
     jobs = tmp_path / "data" / "sksgpu" / "results" / "S" / "jobs"
+    # The models in one CPU job, then one GPU array task per dataset, then the benchmarks.
+    prep = (jobs / "sksgpu-prep-S.sbatch").read_text()
+    assert "sksgpu arrays --tier S" in prep and "sksgpu sky --tier S" in prep and "--partition" not in prep
     sim = (jobs / "sksgpu-sim-S.sbatch").read_text()
     assert "#SBATCH --partition=gpu" in sim and "#SBATCH --qos=debug" in sim
-    assert "sksgpu sim --tier S" in sim
+    assert "#SBATCH --dependency=afterok:<prep job id>" in sim
+    assert "#SBATCH --array=0-1" in sim and "%A_%a.out" in sim  # the two smoke datasets
+    # The costlier (substations) first; each task picks its dataset by index.
+    assert "names=(smoke_ch4_t4 smoke_nosub_ch4_t4)" in sim
+    assert 'sim --tier S --dataset "${names[$SLURM_ARRAY_TASK_ID]}"' in sim
     assert "module load apptainer" in sim
     assert ".venv/bin/sksgpu" in sim  # jobs call the venv directly; no uv needed on nodes
     gpu = (jobs / "sksgpu-S-gpu.sbatch").read_text()
     assert "#SBATCH --dependency=afterok:<sim job id>" in gpu
+    # A dataset simulated with the current sky and noise isn't simulated again.
+    from sksgpu import cli
+
+    monkeypatch.setattr(cli, "sim_sky_sha", lambda c: "sky1")
+    datasets = tmp_path / "data" / "sksgpu" / "datasets"
+    datasets.mkdir(parents=True)
+    for name, sha in (("smoke_nosub_ch4_t4", "sky1"), ("smoke_ch4_t4", "old")):
+        done = {"sky_sha": sha, "corruption": {"noise_rms_jy": 0.0}}
+        (datasets / f"{name}.done").write_text(json.dumps(done))
+    assert main(["--env-file", str(env), "submit", "--tier", "S", "--step", "all", "--dry-run"]) == 0
+    sim = (jobs / "sksgpu-sim-S.sbatch").read_text()
+    assert "names=(smoke_ch4_t4)" in sim and "#SBATCH --array=0-0" in sim
     cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
     assert "--partition" not in cpu and "--exclusive" not in cpu
     # The smoke test: simulation, then CPU and GPU arrays (run once each, few shards), then the table.
