@@ -3,10 +3,9 @@
 T-RECS (the Tiered Radio Extragalactic Continuum Simulation; Bonaldi et al.
 2019, MNRAS 482, 2; https://github.com/abonaldi/TRECS) models the radio
 source population (star-forming galaxies and AGN) down to sub-uJy fluxes. It
-is public, so it serves two roles here (see config/skymodel.yaml):
+serves two roles here (see config/skymodel.yaml):
 
-* ``source: trecs``: the whole simulated sky, for anyone without a restricted
-  catalogue (smoke tests, reproductions);
+* ``source: trecs`` (the default): the whole simulated sky;
 * ``faint.enabled``: the faint population under a bright catalogue, below
   that catalogue's completeness limit (:func:`sksgpu.skymodel.add_faint`).
 
@@ -21,9 +20,13 @@ Two catalogue formats are read:
   FITS ones; ``trecs.columns`` in config/skymodel.yaml maps them.
 
 ``sksgpu trecs fetch`` downloads the CDS release (run it on a node with
-internet access). The published catalogues cover a few to tens of square
-degrees, less than a wide SKA-Low field, so :func:`place` tiles the patch
-over the field; or run the T-RECS code for the area you need.
+internet access). It tries the CDS and its VizieR mirrors in order
+(``trecs.mirrors``; ``--url``/``SKSGPU_TRECS_URL`` put others first), falling
+back file by file, and also takes a local directory holding a copy.
+
+The published catalogues cover a few to tens of square degrees, less than a
+wide SKA-Low field, so :func:`place` tiles the patch over the field; or run the
+T-RECS code for the area you need.
 """
 
 from __future__ import annotations
@@ -46,8 +49,14 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-# The CDS catalogue of Bonaldi et al. (2019). Override with trecs.cds_url.
+# The CDS catalogue of Bonaldi et al. (2019), and VizieR mirrors serving the same
+# tree (https://vizier.cds.unistra.fr/mirrors.gml). Override with trecs.mirrors.
 CDS_URL = "https://cdsarc.cds.unistra.fr/ftp/VII/282/"
+MIRRORS = [
+    CDS_URL,
+    "https://cdsarc.cds.unistra.fr/VizieR/ftp/cats/VII/282/",
+    "https://vizier.cfa.harvard.edu/VizieR/ftp/cats/VII/282/",
+]
 TRECS_CODE = "https://github.com/abonaldi/TRECS"
 USER_AGENT = "sksgpu-trecs-fetch/1"
 
@@ -129,6 +138,13 @@ def readme_columns(readme: str, filename: str) -> list[str]:
     return cols
 
 
+def normalise_base(base: str) -> str:
+    """A mirror's base URL with a trailing slash; a local directory becomes a file:// URL."""
+    if "://" not in base:
+        base = Path(base).expanduser().resolve().as_uri()
+    return base if base.endswith("/") else base + "/"
+
+
 def _request(url: str, start: int = 0):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     if start:
@@ -153,13 +169,16 @@ def download(url: str, dest: Path, retries: int = 5, chunk: int = 1 << 20) -> Pa
             if exc.code == 416 and have:  # already complete
                 part.replace(dest)
                 return dest
-            if exc.code in (403, 404):
+            if exc.code in (403, 404, 410):
                 raise
             err = exc
+        except FileNotFoundError:  # a file:// mirror without this file: not worth retrying
+            raise
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             err = exc
         log.warning("download of %s failed (attempt %d/%d): %s", url, attempt, retries, err)
-        time.sleep(min(2**attempt, 30))
+        if attempt < retries:
+            time.sleep(min(2**attempt, 30))
     raise RuntimeError(f"could not download {url}: {err}")
 
 
@@ -185,25 +204,48 @@ def choose_files(files: list[CdsFile], wanted: list[str] | None) -> list[CdsFile
     return pops or files
 
 
+def first_readme(mirrors: list[str], dest: Path, retries: int = 2) -> tuple[str, Path]:
+    """The ReadMe from the first mirror that serves it (a few quick tries each)."""
+    errors = []
+    for base in mirrors:
+        try:
+            path = download(base + "ReadMe", dest / "ReadMe", retries=retries)
+            if parse_file_summary(path.read_text(errors="replace")):
+                return base, path
+            errors.append(f"{base}: ReadMe lists no data files")
+        except (urllib.error.URLError, OSError, RuntimeError) as exc:
+            errors.append(f"{base}: {exc}")
+            log.warning("mirror %s unavailable: %s", base, exc)
+    raise RuntimeError(
+        "no mirror served the T-RECS ReadMe:\n  "
+        + "\n  ".join(errors)
+        + "\nTry another mirror (--url, or trecs.mirrors), a local copy (--url /path/to/dir), "
+        f"or run the T-RECS code: {TRECS_CODE}"
+    )
+
+
 def fetch(
     dest: Path,
-    base_url: str = CDS_URL,
+    mirrors: str | list[str] | None = None,
     wanted: list[str] | None = None,
     list_only: bool = False,
 ) -> dict:
-    """Download the CDS T-RECS catalogue (ReadMe + chosen files) into ``dest``.
+    """Download the T-RECS catalogue (ReadMe + chosen files) into ``dest``.
 
-    Each file is resumed if partly there, checked against the size its ReadMe
-    implies (fixed-width ASCII), and unpacked if it came gzipped. ``SOURCE.json``
-    records the URLs, sizes, sha256 and date.
+    ``mirrors`` are base URLs (or local directories) tried in order: the
+    ReadMe comes from the first that serves it, and each data file from that
+    mirror or, failing it, the others. Each file is resumed if partly there,
+    checked against the size its ReadMe implies (fixed-width ASCII), and
+    unpacked if it came gzipped. ``SOURCE.json`` records where each file came
+    from, its size, sha256 and the date.
     """
-    base_url = base_url if base_url.endswith("/") else base_url + "/"
+    if isinstance(mirrors, str):
+        mirrors = [mirrors]
+    mirrors = list(dict.fromkeys(normalise_base(m) for m in (mirrors or MIRRORS)))
     dest.mkdir(parents=True, exist_ok=True)
-    readme_path = download(base_url + "ReadMe", dest / "ReadMe")
+    base_url, readme_path = first_readme(mirrors, dest)
     readme = readme_path.read_text(errors="replace")
     files = parse_file_summary(readme)
-    if not files:
-        raise RuntimeError(f"no data files listed in {base_url}ReadMe")
     chosen = choose_files(files, wanted)
     print(f"T-RECS catalogue at {base_url}: {len(files)} data files")
     for f in files:
@@ -216,12 +258,15 @@ def fetch(
     if list_only:
         return {"files": [f.name for f in files], "chosen": [f.name for f in chosen]}
     record = {"url": base_url, "date": dt.datetime.now(dt.timezone.utc).isoformat(), "files": {}}
+    # The ReadMe's mirror first, then the others.
+    order = [base_url] + [m for m in mirrors if m != base_url]
     for f in chosen:
         target = dest / f.name.removesuffix(".gz")
+        source = "already here"
         if target.exists() and f.expected_bytes and target.stat().st_size == f.expected_bytes:
             print(f"  {target.name}: already here")
         else:
-            got = _fetch_one(base_url, f, dest)
+            got, source = _fetch_any(order, f, dest)
             if got.suffix == ".gz":
                 with gzip.open(got, "rb") as src, open(target, "wb") as out:
                     shutil.copyfileobj(src, out)
@@ -236,7 +281,7 @@ def fetch(
                 size,
                 f.expected_bytes,
             )
-        record["files"][target.name] = {"bytes": size, "sha256": file_sha256(target)}
+        record["files"][target.name] = {"bytes": size, "sha256": file_sha256(target), "from": source}
         print(f"  {target.name}: {size / 1e9:.2f} GB")
     (dest / "SOURCE.json").write_text(json.dumps(record, indent=1) + "\n")
     print(f"T-RECS files in {dest} (provenance in SOURCE.json)")
@@ -247,16 +292,17 @@ def fetch(
     return record
 
 
-def _fetch_one(base_url: str, f: CdsFile, dest: Path) -> Path:
-    """The file as listed, or its .gz (CDS serves both for most files)."""
+def _fetch_any(mirrors: list[str], f: CdsFile, dest: Path) -> tuple[Path, str]:
+    """The file as listed, or its .gz (CDS serves both for most files), from the first mirror that has it."""
     names = [f.name] if f.name.endswith(".gz") else [f.name, f.name + ".gz"]
-    last: Exception | None = None
-    for name in names:
-        try:
-            return download(base_url + name, dest / name)
-        except urllib.error.HTTPError as exc:
-            last = exc
-    raise RuntimeError(f"{f.name} not found at {base_url}: {last}")
+    errors = []
+    for base in mirrors:
+        for name in names:
+            try:
+                return download(base + name, dest / name), base + name
+            except (urllib.error.URLError, OSError, RuntimeError) as exc:
+                errors.append(f"{base}{name}: {exc}")
+    raise RuntimeError(f"{f.name} not available from any mirror:\n  " + "\n  ".join(errors))
 
 
 # ---------------------------------------------------------------------------

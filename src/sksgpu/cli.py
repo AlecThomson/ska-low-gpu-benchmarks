@@ -6,7 +6,7 @@ Typical flow on a Slurm cluster with CPU and GPU nodes::
     sksgpu trecs fetch                     # once, on a node with internet: the public T-RECS sky
     sksgpu smoke                           # tiny end-to-end run inside an salloc on a GPU node
     sksgpu arrays --tier M                 # telescope models
-    sksgpu sky --tier M                    # sky models from the catalogue (restricted data)
+    sksgpu sky --tier M                    # sky models (T-RECS, or --sky catalogue)
     sksgpu sim --tier M                    # simulate + corrupt + check datasets (GPU job)
     sksgpu submit --tier M                 # sbatch arrays: CPU runs on CPU nodes, GPU runs on GPU nodes
     sksgpu collect --tier M && sksgpu report --tier M
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -274,7 +275,10 @@ def cmd_trecs(cfg: Config, args) -> int:
     dest = Path(args.dest or tcfg.get("dir") or "")
     if "${" in str(dest) or not str(dest):
         raise ConfigError("no destination: set SKSGPU_DATA (or skymodel trecs.dir), or pass --dest")
-    trecs.fetch(dest, args.url or tcfg.get("cds_url") or trecs.CDS_URL, args.files, list_only=args.list)
+    # --url and $SKSGPU_TRECS_URL first, then trecs.mirrors (default: the CDS and its mirrors).
+    env_url = os.environ.get("SKSGPU_TRECS_URL", "")
+    mirrors = [*(args.url or []), *env_url.split(), *(tcfg.get("mirrors") or trecs.MIRRORS)]
+    trecs.fetch(dest, mirrors, args.files, list_only=args.list)
     return 0
 
 
@@ -726,7 +730,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--files", nargs="+", help="file names or glob patterns (default: the AGN and SFG catalogues)"
     )
-    sp.add_argument("--url", help="catalogue base URL (default: skymodel trecs.cds_url)")
+    sp.add_argument(
+        "--url",
+        action="append",
+        help="a mirror's base URL, or a local directory with the files; tried before trecs.mirrors "
+        "(repeatable)",
+    )
     sp.add_argument("--list", action="store_true", help="only list the files and their columns")
     sp.set_defaults(func=cmd_trecs)
 

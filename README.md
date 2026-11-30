@@ -70,7 +70,7 @@ SKSGPU_SLURM_QOS_SMALL=                        # QOS for the smoke test, tier S,
 SKSGPU_MODULES=apptainer                       # module load'ed in every job
 SKSGPU_SIF=$SKSGPU_DATA/sksgpu/sif
 SKSGPU_BEAMDATA=$SKSGPU_DATA/sksgpu/beamdata   # skalow/ (FEKO h5) + eep_grid.h5
-SKSGPU_CATALOGUE=<path to a restricted catalogue, if any>   # stays on the cluster
+SKSGPU_CATALOGUE=<your source catalogue>       # optional: only for --sky catalogue
 ```
 
 **1. Check what the compute nodes can see.** This submits two tiny jobs, one
@@ -97,18 +97,23 @@ CPUs, rebuild with `MARCH` set):
 containers/pull.sh
 ```
 
-**3. The sky.** By default the simulated sky is the public
-[T-RECS](https://github.com/abonaldi/TRECS) simulation (Bonaldi et al. 2019),
-so the benchmark needs no restricted data. Download its CDS release once, on
-the login node:
+**3. The sky.** The simulated sky is
+[T-RECS](https://github.com/abonaldi/TRECS) (Bonaldi et al. 2019): simulated
+star-forming galaxies and AGN down to sub-µJy fluxes. Download its catalogue
+from the CDS once, on a node with internet access:
 
 ```bash
-uv run sksgpu trecs fetch          # --list to see the files and their columns first
+uv run sksgpu trecs fetch          # --list shows the files and their columns first
 ```
 
-With a catalogue of your own (`--sky catalogue`, or `SKSGPU_SKY_SOURCE=catalogue`),
-T-RECS can also supply the faint population below the catalogue's
-completeness limit (`SKSGPU_FAINT=true`; see [docs/methodology.md](docs/methodology.md)).
+It tries the CDS and then its VizieR mirrors. If they're all unreachable, add
+another mirror, or a directory holding a copy you got elsewhere, with `--url`.
+
+To simulate your own source catalogue instead (e.g. GLEAM-X), set
+`SKSGPU_CATALOGUE`, map its columns (see `config/skymodel.yaml`) and use
+`--sky catalogue`. With `SKSGPU_FAINT=true`, T-RECS then adds the sources
+fainter than the catalogue's completeness limit (see
+[docs/methodology.md](docs/methodology.md#the-sky)).
 
 **4. Smoke test.** This is a tiny simulation that runs every task once and
 writes a pass/fail matrix to the job log. It catches configuration and
@@ -181,4 +186,4 @@ uv run pytest
 ```
 
 The tests run anywhere, without GPUs or tools. They use synthetic data and a
-hand-built Measurement Set, and never a restricted catalogue.
+hand-built Measurement Set.

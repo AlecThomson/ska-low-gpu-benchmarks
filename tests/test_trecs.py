@@ -40,17 +40,23 @@ SFG = b"".join(f"{i:<20d}\n".encode() for i in range(2))
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    """Serves ReadMe, agn.dat (with Range support) and sfg.dat only gzipped."""
+    """Serves ReadMe, agn.dat (with Range support) and sfg.dat only gzipped under
+    /VII/282/; a mirror under /m2/ without sfg.dat; /down/ answers 503."""
 
     files = {
         "/VII/282/ReadMe": README.encode(),
         "/VII/282/agn.dat": AGN,
         "/VII/282/sfg.dat.gz": gzip.compress(SFG),
+        "/m2/ReadMe": README.encode(),
+        "/m2/agn.dat": AGN,
     }
     requests: list[str] = []
 
     def do_GET(self):  # noqa: N802
         Handler.requests.append(self.path)
+        if self.path.startswith("/down/"):
+            self.send_error(503)
+            return
         body = self.files.get(self.path)
         if body is None:
             self.send_error(404)
@@ -80,6 +86,11 @@ def server():
     httpd.shutdown()
 
 
+@pytest.fixture
+def no_sleep(monkeypatch):
+    monkeypatch.setattr(trecs.time, "sleep", lambda s: None)
+
+
 def test_readme_parsing():
     files = trecs.parse_file_summary(README)
     assert [f.name for f in files] == ["agn.dat", "sfg.dat", "extra.dat"]
@@ -91,7 +102,7 @@ def test_readme_parsing():
         trecs.choose_files(files, ["nope.dat"])
 
 
-def test_fetch_downloads_checks_and_records(server, tmp_path):
+def test_fetch_downloads_checks_and_records(server, tmp_path, no_sleep):
     listing = trecs.fetch(tmp_path, server, list_only=True)
     assert listing["chosen"] == ["agn.dat", "sfg.dat"] and not (tmp_path / "agn.dat").exists()
     # A partial agn.dat is resumed with a Range request.
@@ -209,3 +220,41 @@ def test_sky_command_with_trecs(cfg, env_dirs, tmp_path):
     meta = json.loads((out / "skymodel_meta.json").read_text())
     assert meta["sky_source"] == "trecs" and meta["trecs_components"] == 5000
     assert (out / "sim.osm").exists() and meta["n_sim"] >= 500
+
+
+def test_fetch_falls_back_across_mirrors(server, tmp_path, no_sleep):
+    root = server.removesuffix("VII/282/")
+    down, m2, cds = root + "down/", root + "m2/", server
+    # The first mirror is down; the second has the ReadMe and agn.dat but not
+    # sfg.dat, which comes from the third.
+    record = trecs.fetch(tmp_path, [down, m2, cds])
+    assert record["url"] == m2
+    assert record["files"]["agn.dat"]["from"] == m2 + "agn.dat"
+    assert record["files"]["sfg.dat"]["from"] == cds + "sfg.dat.gz"
+    assert (tmp_path / "sfg.dat").read_bytes() == SFG
+    with pytest.raises(RuntimeError, match="no mirror served"):
+        trecs.fetch(tmp_path / "x", [down])
+
+
+def test_fetch_from_a_local_copy(tmp_path, no_sleep):
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "ReadMe").write_text(README)
+    (copy / "agn.dat").write_bytes(AGN)
+    (copy / "sfg.dat.gz").write_bytes(gzip.compress(SFG))
+    record = trecs.fetch(tmp_path / "out", [str(copy)])
+    assert record["url"].startswith("file://")
+    assert (tmp_path / "out" / "agn.dat").read_bytes() == AGN
+    assert (tmp_path / "out" / "sfg.dat").read_bytes() == SFG
+
+
+def test_cli_mirror_order(cfg, tmp_path, monkeypatch):
+    from sksgpu import cli
+
+    seen = {}
+    monkeypatch.setattr(trecs, "fetch", lambda dest, mirrors, files, list_only: seen.update(mirrors=mirrors))
+    monkeypatch.setenv("SKSGPU_TRECS_URL", "https://env.example/a/ https://env.example/b/")
+    args = cli.build_parser().parse_args(["trecs", "fetch", "--dest", str(tmp_path), "--url", "/local/copy"])
+    assert cli.cmd_trecs(cfg, args) == 0
+    assert seen["mirrors"][:3] == ["/local/copy", "https://env.example/a/", "https://env.example/b/"]
+    assert seen["mirrors"][3:] == cfg.skymodel["trecs"]["mirrors"]

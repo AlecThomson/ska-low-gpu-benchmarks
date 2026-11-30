@@ -18,16 +18,13 @@ dist/
 build/
 *.egg-info/
 
-# ---------------------------------------------------------------------------
-# RESTRICTED DATA: the pre-release GLEAM-X catalogue and anything derived from
-# it must never be committed. Keep it outside the repo where possible; these
-# patterns are a safety net.
-# ---------------------------------------------------------------------------
+# Source catalogues and sky models stay out of git (they may not be yours to
+# share, and they're large). Keep them outside the repo; these patterns are a
+# safety net.
 data/
 catalogues/
-*gleamx*
-*GLEAMX*
-*GLEAM-X*
+*gleam*
+*GLEAM*
 *.osm
 *.skymodel
 srclist*.yaml

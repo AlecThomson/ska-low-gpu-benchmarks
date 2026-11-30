@@ -110,8 +110,8 @@ The simulated sky comes from one of three sources (`skymodel.source`, or `--sky`
   widen it to roughly 10-15 degrees at 100 MHz), so the patch is tiled over
   the field with random rotations and flips. Repeated sources matter for
   imaging, not for timing.
-- **`catalogue`**: a source catalogue of your own, e.g. a pre-release
-  GLEAM-X catalogue (restricted; see below). With `faint.enabled`, T-RECS adds
+- **`catalogue`**: a source catalogue of your own, e.g. GLEAM-X. With
+  `faint.enabled`, T-RECS adds
   the faint population under it, with limits found at run time:
   - the catalogue's completeness flux S_c is the turnover of its differential
     counts dN/dlogS over the field at `ref_freq_hz`; above S_c the sky is the
@@ -129,9 +129,11 @@ so the parametric results hold for any of them. The faint layer makes the
 data more realistic (unmodelled flux affects how many iterations calibration
 needs) and gives the predict sweep a realistic top end.
 
-## Restricted data
+### Catalogues you can't share
 
-A restricted catalogue (such as a pre-release GLEAM-X catalogue) never enters the repository, logs or results.
-`skymodel.py` reads only the configured columns, and logs only counts, flux
-totals and a SHA-256. Tests use a synthetic catalogue with the same schema.
-`.gitignore` blocks catalogue and sky-model files.
+A catalogue doesn't have to be public to be used. `skymodel.py` reads only
+the configured columns and logs only counts, flux totals and a SHA-256 of the
+file, never its rows. The catalogue's path and column names can live in the
+git-ignored `config/skymodel.local.yaml` and `.env`, and `.gitignore` blocks
+catalogue and sky-model files. The results record the sky's statistics
+(`skymodel_meta.json`), not its sources.

@@ -1,10 +1,9 @@
 """One sky model, written for every tool (OSKAR, DP3/BBS, hyperdrive).
 
-The sky comes from a source catalogue (e.g. a pre-release GLEAM-X catalogue,
-which is RESTRICTED DATA), from the public T-RECS simulation
-(:mod:`sksgpu.trecs`), or from both: T-RECS supplies the faint population
-below the catalogue's completeness limit (:func:`add_faint`). For a restricted
-catalogue this module:
+The sky comes from the T-RECS simulation (:mod:`sksgpu.trecs`), from a source
+catalogue of your own (e.g. GLEAM-X), or from both: T-RECS supplies the faint
+population below the catalogue's completeness limit (:func:`add_faint`). So
+that catalogues which can't be shared can still be used, this module:
 
 * only reads the columns named in ``config/skymodel.yaml``;
 * never logs, prints or returns catalogue rows. Logs and metadata hold only
