@@ -249,3 +249,30 @@ def test_site_profile_and_local_overlays(tmp_path, monkeypatch):
     monkeypatch.setenv("SKSGPU_OVERLAYS", "0")
     plain = Config.load(conf)
     assert plain.overlays == [] and plain.cluster["qos_small"] != "debug"
+
+
+def test_site_directory(tmp_path, monkeypatch, cfg):
+    """SKSGPU_SITE as a directory: site.yaml, *.local.yaml and .env from there, carried into jobs."""
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "site.yaml").write_text("cluster:\n  qos_small: sitedir\n")
+    (site / "skymodel.local.yaml").write_text("columns:\n  ra_deg: RA_site\n")
+    (site / ".env").write_text("SKSGPU_SLURM_ACCOUNT=siteacct\nSKSGPU_TEST_SITE_VAR=1\n")
+    for k in ("SKSGPU_ENV_FILE", "SKSGPU_SLURM_ACCOUNT", "SKSGPU_TEST_SITE_VAR"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SKSGPU_SITE", str(site))
+    monkeypatch.setenv("SKSGPU_OVERLAYS", "1")
+    c = Config.load()
+    assert c.env_file == site / ".env" and c.cluster["account"] == "siteacct"
+    assert c.cluster["qos_small"] == "sitedir" and c.skymodel["columns"]["ra_deg"] == "RA_site"
+    assert [p.name for p in c.overlays] == ["site.yaml", "skymodel.local.yaml"]
+    text = slurm.render_job(c, slurm.array_job(c, "S", "cpu", tmp_path))
+    assert f"export SKSGPU_SITE={site}" in text and f"export SKSGPU_ENV_FILE={site / '.env'}" in text
+    # A mirror of the code carries copies of the overlays and stops pointing at the site dir.
+    m = c.with_overrides({"tools": {"storage": {"archive": str(tmp_path / "arch")}}})
+    dest, setup = slurm.mirror_code(m)
+    assert (dest / "config" / "site.yaml").read_text() == (site / "site.yaml").read_text()
+    assert (dest / "config" / "skymodel.local.yaml").exists() and (dest / ".env").exists()
+    assert "unset SKSGPU_SITE" in setup
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_TEST_SITE_VAR"):
+        os.environ.pop(k, None)
