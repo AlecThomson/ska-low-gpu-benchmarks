@@ -171,24 +171,36 @@ def runs_left(specs, latest: dict[str, dict]) -> list:
     return [s for s in specs if verdict(latest.get(s.run_id)) in ("to run", "failed", "invalid")]
 
 
-def time_left_s(specs, latest: dict[str, dict], workers: int) -> float | None:
-    """Rough: for each run left, the median wall time of that task and device's passed
-    runs (or of all passed runs, for a kind with none yet), over the array tasks working.
+def time_left_s(
+    specs, latest: dict[str, dict], workers: int, history: list[dict] | None = None
+) -> float | None:
+    """Rough: for each run left, a median wall time of passed runs, over the array tasks
+    working. The first that has any: the same task, tool and device now; the same in
+    ``history`` (every record, e.g. before a settings change gave the runs new ids);
+    the same task and device now, then in history; all passed runs now, then in history.
     None when there's nothing to go on."""
-    walls: dict[tuple[str, str], list[float]] = defaultdict(list)
-    every: list[float] = []
-    for r in latest.values():
-        if r.get("status") == "ok" and r.get("wall_s") is not None:
-            walls[(r["task"], r["device"])].append(float(r["wall_s"]))
-            every.append(float(r["wall_s"]))
+
+    def medians(records) -> dict:
+        walls: dict = defaultdict(list)
+        for r in records:
+            if r.get("status") == "ok" and r.get("wall_s") is not None and not r.get("warmup"):
+                w = float(r["wall_s"])
+                walls[(r.get("task"), r.get("tool"), r.get("device"))].append(w)
+                walls[(r.get("task"), r.get("device"))].append(w)
+                walls[()].append(w)
+        return {k: statistics.median(v) for k, v in walls.items()}
+
     left = runs_left(specs, latest)
     if not left:
         return 0.0
-    if not every:
-        return None
-    overall = statistics.median(every)
-    total = sum(statistics.median(walls[(s.task, s.device)]) if walls.get((s.task, s.device)) else overall
-                for s in left)  # fmt: skip
+    now, past = medians(latest.values()), medians(history or [])
+    total = 0.0
+    for s in left:
+        keys = [(s.task, getattr(s, "tool", None), s.device), (s.task, s.device), ()]
+        guess = next((m[k] for k in keys for m in (now, past) if k in m), None)
+        if guess is None:
+            return None
+        total += guess
     return total / max(1, workers)
 
 

@@ -66,8 +66,8 @@ def test_clean_log_drops_time_block_and_apptainer_info():
 
 
 class _Spec:
-    def __init__(self, rid, task, device, dataset=None):
-        self.run_id, self.task, self.device, self.dataset = rid, task, device, dataset
+    def __init__(self, rid, task, device, dataset=None, tool=None):
+        self.run_id, self.task, self.device, self.dataset, self.tool = rid, task, device, dataset, tool
 
 
 def test_tally_counts_only_current_results_and_estimates_time_left():
@@ -96,6 +96,18 @@ def test_tally_counts_only_current_results_and_estimates_time_left():
     # A kind with no passed run yet borrows the median of all passed runs.
     specs.append(_Spec("new", "beam", "cpu"))
     assert monitor.time_left_s(specs, latest, workers=1) == 3 * 20 + monitor.statistics.median([10, 30, 3])
+    # A tool with no current result (new run ids after a settings change) uses its
+    # earlier runs, before falling back to its task or all runs.
+    cal = [_Spec("c1", "calibrate", "gpu", tool="hyperdrive"), _Spec("c2", "calibrate", "gpu", tool="dp3")]
+    old = [
+        {"run_id": "old1", "status": "ok", "task": "calibrate", "tool": "hyperdrive", "device": "gpu",
+         "wall_s": 100, "timestamp": "0"},
+        {"run_id": "old2", "status": "ok", "task": "calibrate", "tool": "hyperdrive", "device": "gpu",
+         "wall_s": 1, "timestamp": "0", "warmup": True},  # warm-ups don't count
+    ]  # fmt: skip
+    # c1: hyperdrive's earlier 100 s; c2 (dp3 on the gpu, never run): calibrate/gpu's 100 s.
+    assert monitor.time_left_s(cal, {}, workers=1, history=old) == 200
+    assert monitor.time_left_s(cal, {}, workers=1) is None
 
 
 def test_submission_record_roundtrip(tmp_path):
