@@ -161,9 +161,12 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    uv run sksgpu submit --step all --tier M
    ```
 
-   This submits the simulation as one GPU job, then the CPU and GPU benchmark
-   job arrays, which wait for it. `--step sim` and `--step arrays` submit them
-   separately. Finished runs are skipped, so after a failure, submit again.
+   This submits a small CPU job that builds the telescope and sky models, then
+   a GPU job array with one task per dataset still to simulate (side by side,
+   the costliest first), then the CPU and GPU benchmark job arrays, which wait
+   for them. `--step sim` and `--step arrays` submit them separately. Finished
+   datasets and runs are skipped, so after a failure or a time-out, submit
+   again.
 
 6. Follow it. `status` shows the Slurm jobs (with why any are pending), what
    each running task is on, how many runs per task and device have passed,
