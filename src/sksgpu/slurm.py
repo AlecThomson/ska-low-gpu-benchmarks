@@ -259,7 +259,13 @@ check nvidia_smi 'command -v nvidia-smi && nvidia-smi -L'
 echo "hostname=$(hostname)"
 echo "cpus=$(nproc)"
 echo "gpu=$(nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader 2>/dev/null | head -1)"
-echo "localdir_free_gb=$(df -Pk "{fast}" 2>/dev/null | awk 'NR==2{{printf "%.0f", $4/1e6}}')"
+# storage.fast as the job itself sees it (it often names a per-job directory
+# that only exists inside jobs); the submit-time value if sksgpu can't run here.
+fast=$({repo}/.venv/bin/python -c "from sksgpu.config import Config; print(Config.load().storage['fast'])" \
+       2>/dev/null || true)
+fast=${{fast:-"{fast}"}}
+echo "localdir=$fast"
+echo "localdir_free_gb=$(df -Pk "$fast" 2>/dev/null | awk 'NR==2{{printf "%.0f", $4/1e6}}')"
 echo "memdir_free_gb=$(df -Pk "${{MEMDIR:-/dev/shm}}" 2>/dev/null | awk 'NR==2{{printf "%.0f", $4/1e6}}')"
 """
 
