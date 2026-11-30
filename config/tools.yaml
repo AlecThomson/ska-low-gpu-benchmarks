@@ -59,7 +59,7 @@ versions:
   hyperbeam:
     repo: https://github.com/AlecThomson/mwa_hyperbeam
     ref: 11368b9cce2b6df92795d5e95695b846492561ff   # the ska-port commit hyperdrive's Cargo.lock pins
-  hyperbeam_variant: release  # release | optimised (Phase 0b: ska-port-perf / ska-beam-perf branches)
+  hyperbeam_variant: release  # release | optimised | both (optimised: the ska-port-perf / ska-beam-perf branches)
   ska_sdp_func: "78f421b6f2d5b441e01fc9d347727737e5f73ec6"   # main, 2026-11-29
   ducc0: "0.42.0"
   python_casacore: "3.8.1"
