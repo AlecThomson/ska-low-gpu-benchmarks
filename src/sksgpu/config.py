@@ -3,11 +3,16 @@
 Site-specific settings stay out of the tracked files. Two kinds of overlay are
 deep-merged over them when present (both are git-ignored):
 
-* ``config/site.yaml`` (or ``$SKSGPU_SITE``): the site profile, merged into
-  ``tools.yaml`` -- Slurm partitions/QOS/modules, storage roots, apptainer binds.
-  See ``config/site.example.yaml``.
+* ``config/site.yaml``: the site profile, merged into ``tools.yaml`` -- Slurm
+  partitions/QOS/modules, storage roots, apptainer binds. See
+  ``config/site.example.yaml``.
 * ``config/<name>.local.yaml``: a local overlay for any one file, e.g.
   ``skymodel.local.yaml`` for your catalogue's path and column names.
+
+``$SKSGPU_SITE`` points elsewhere: at a site profile file, or at a directory
+(e.g. a separate repository of site settings) holding ``site.yaml``,
+``<name>.local.yaml`` overlays and ``.env``, used instead of those in the
+code's ``config/`` and root.
 """
 
 from __future__ import annotations
@@ -124,11 +129,25 @@ def parse_dotenv(text: str) -> dict[str, str]:
     return out
 
 
+def site_dir() -> Path | None:
+    """``$SKSGPU_SITE`` when it is a directory of site settings (it must exist)."""
+    env = os.environ.get("SKSGPU_SITE")
+    if not env:
+        return None
+    path = Path(env).expanduser()
+    if not path.exists():
+        raise ConfigError(f"site profile {path} (SKSGPU_SITE) not found")
+    return path if path.is_dir() else None
+
+
 def dotenv_path() -> Path | None:
-    """``$SKSGPU_ENV_FILE`` if set, else ``.env`` at the repository root (if it exists)."""
+    """``$SKSGPU_ENV_FILE`` if set, else ``.env`` in the ``$SKSGPU_SITE`` directory, else at the repo root."""
     env = os.environ.get("SKSGPU_ENV_FILE")
     if env:
         return Path(env).expanduser()
+    sdir = site_dir()
+    if sdir is not None:
+        return sdir / ".env" if (sdir / ".env").exists() else None
     path = Path(__file__).resolve().parents[2] / ".env"
     return path if path.exists() else None
 
@@ -165,8 +184,13 @@ def overlays_enabled() -> bool:
     return os.environ.get("SKSGPU_OVERLAYS", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
+def overlay_dir(config_dir: Path) -> Path:
+    """Where the site profile and local overlays live: the $SKSGPU_SITE directory, or config/."""
+    return site_dir() or config_dir
+
+
 def site_path(config_dir: Path) -> Path | None:
-    """The site profile: ``$SKSGPU_SITE`` if set (it must exist), else ``config/site.yaml`` if present."""
+    """The site profile: $SKSGPU_SITE (a file, or its directory's site.yaml), else config/site.yaml."""
     if not overlays_enabled():
         return None
     env = os.environ.get("SKSGPU_SITE")
@@ -174,6 +198,9 @@ def site_path(config_dir: Path) -> Path | None:
         path = Path(env).expanduser()
         if not path.exists():
             raise ConfigError(f"site profile {path} (SKSGPU_SITE) not found")
+        if path.is_dir():
+            path = path / "site.yaml"
+            return path if path.exists() else None
         return path
     path = config_dir / "site.yaml"
     return path if path.exists() else None
@@ -191,6 +218,7 @@ class Config:
 
     env_file: Path | None = None
     overlays: list[Path] = field(default_factory=list)
+    site_file: Path | None = None
 
     @classmethod
     def load(cls, config_dir: Path | None = None, env_file: Path | None = None) -> Config:
@@ -203,8 +231,8 @@ class Config:
             if not path.exists():
                 raise ConfigError(f"missing config file {path}")
             data[name] = load_yaml(path)
-            local = config_dir / f"{name}.local.yaml"
-            if overlays_enabled() and local.exists():
+            local = overlay_dir(config_dir) / f"{name}.local.yaml" if overlays_enabled() else None
+            if local is not None and local.exists():
                 data[name] = deep_merge(data[name], load_yaml(local))
                 overlays.append(local)
         site = site_path(config_dir)
@@ -221,6 +249,7 @@ class Config:
             root=config_dir,
             env_file=loaded,
             overlays=overlays,
+            site_file=site,
         )
         cfg.validate()
         return cfg

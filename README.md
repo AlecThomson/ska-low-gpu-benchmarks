@@ -72,6 +72,11 @@ Anything else about your cluster (job sizes, storage, apptainer binds) goes in
 `config/site.yaml`, which is also git-ignored. Start from
 [`config/site.example.yaml`](config/site.example.yaml).
 
+To keep your site's settings in their own directory or repository instead,
+point `SKSGPU_SITE` at it (e.g. in `~/.bashrc`). It can hold `site.yaml`,
+`.env` and `<name>.local.yaml` overlays (such as `skymodel.local.yaml`), which
+are then used in place of those in this repository. Jobs inherit the setting.
+
 Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
 `sksgpu preflight` warns if GPU nodes can't see the venv's Python.
 
@@ -131,7 +136,10 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    uv run sksgpu smoke
    ```
 
-5. Run a tier: `M` is the main benchmark, `L` adds larger datasets.
+5. Run a tier. A tier is a set of problem sizes: `S` is the smoke test, `M`
+   the main benchmark and `L` adds larger datasets.
+   [docs/tiers.md](docs/tiers.md) lists the arrays, bandwidths and
+   observation lengths each one simulates.
 
    ```bash
    uv run sksgpu plan --tier M               # lists the runs and datasets
@@ -167,7 +175,7 @@ config/       array (AA2 + substation variants), observation, sizes (tiers and s
 src/sksgpu/   telescope, skymodel, trecs, averaging, datasets, simulate, planner, runner,
               storage, slurm, parsers, validate, kernels, tasks/*, analysis/*
 containers/   Dockerfiles (built with docker-bake.hcl), smoke.sh, pull.sh
-docs/         methodology, smoke-test checklist
+docs/         methodology, tiers, smoke-test checklist
 results/      collected results and reports, one directory per tier
 ```
 

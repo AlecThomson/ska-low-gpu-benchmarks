@@ -1,8 +1,7 @@
-# Problem sizes and sweeps.
+# Tiers: named sets of problem sizes (docs/tiers.md lists what each simulates).
 #
-# Every result is reported *parametrically*: runtime (and throughput) against
-# each axis, with the other axes held at `reference`. A sweep varies one axis at
-# a time around the reference point; `grid` sweeps (optional) vary two at once.
+# Each tier has a reference point. For each task, a sweep varies one axis at a
+# time away from it, with the others held at the reference.
 #
 # Axes:
 #   array      -> n_station / n_baseline (config/array.yaml variants)
@@ -15,9 +14,8 @@
 
 tiers:
   # Smoke test (`sksgpu smoke`): a tiny simulation and every task, with two
-  # points on a few axes so the sweep, fitting and report code runs too.
-  # It's meant to catch configuration, data-assumption and plumbing errors in
-  # minutes, not to measure anything.
+  # points on a few axes so that the sweep, fitting and report code runs too.
+  # It checks that everything runs; it doesn't measure anything.
   S:
     reference:
       array: smoke

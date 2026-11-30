@@ -119,10 +119,19 @@ def render_job(cfg, job: Job, code_dir: Path | None = None, env_setup: str = "")
     if job.dependency:
         lines.append(f"#SBATCH --dependency={job.dependency}")
     lines += [f"#SBATCH {x}" for x in list(dev.get("extra_sbatch") or []) + job.extra]
+    # Jobs find the same site settings and .env as the submitting shell, even
+    # where sbatch doesn't pass the environment on.
+    carry = []
+    for var in ("SKSGPU_SITE", "SKSGPU_ENV_FILE"):
+        if os.environ.get(var):
+            carry.append(f"export {var}={shlex.quote(os.environ[var])}")
+    if not os.environ.get("SKSGPU_ENV_FILE") and getattr(cfg, "env_file", None):
+        carry.append(f"export SKSGPU_ENV_FILE={shlex.quote(str(cfg.env_file))}")
     body = [
         "",
         "set -euo pipefail",
         *[f"module load {m}" for m in module_list(cl)],
+        *carry,
         env_setup,
         f"cd {shlex.quote(str(code_dir or REPO))}",
         'echo "node: $(hostname)  job: ${SLURM_JOB_ID:-}  task: ${SLURM_ARRAY_TASK_ID:-}"',
@@ -355,6 +364,12 @@ def mirror_code(cfg, dry_run: bool = False) -> tuple[Path, str]:
                 shutil.copy2(src, dst)
         if env_file and Path(env_file).exists():
             shutil.copy2(env_file, dest / ".env")
+        # The site profile and local overlays travel with the mirror (as
+        # config/site.yaml and config/<name>.local.yaml).
+        for overlay in getattr(cfg, "overlays", []) or []:
+            name = "site.yaml" if overlay == getattr(cfg, "site_file", None) else Path(overlay).name
+            (dest / "config").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(overlay, dest / "config" / name)
         uv = shutil.which("uv")
         if uv:
             (dest.parent / "bin").mkdir(parents=True, exist_ok=True)
@@ -365,6 +380,7 @@ def mirror_code(cfg, dry_run: bool = False) -> tuple[Path, str]:
             f"export PATH={base}/bin:$PATH",
             f"export UV_CACHE_DIR={base}/uv-cache UV_PYTHON_INSTALL_DIR={base}/uv-python",
             f"export SKSGPU_ENV_FILE={shlex.quote(str(dest / '.env'))}",
+            "unset SKSGPU_SITE",  # the mirror carries its own copy
             f"(cd {shlex.quote(str(dest))} && uv sync -q)",
         ]
     )
