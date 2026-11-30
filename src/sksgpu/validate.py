@@ -160,6 +160,12 @@ def check_gains(spec: dict, values: dict) -> dict:
     truth = np.load(truth_path)["gains"]
     est = read_dp3_h5parm(path) if spec.get("format") == "h5parm" else read_hyperdrive_solutions(path)
     err = gain_errors(est, truth)
+    if spec.get("data"):
+        # Does the solution reproduce the data from the true model? (the convention-free test)
+        try:
+            err["data_residual"] = data_residual(est, _fmt(spec["data"], values), truth_path)
+        except Exception as exc:  # noqa: BLE001 - recorded; the diagonal check still stands
+            err["data_residual"] = {"error": repr(exc)}
     if not spec.get("gate", True):
         # Calibrated with a different beam from the simulation's: the gains
         # absorb the difference, so the errors are recorded but not judged.
@@ -167,6 +173,12 @@ def check_gains(spec: dict, values: dict) -> dict:
     ok = err["amp_err_median"] <= spec.get("max_amp_err", 0.05) and err["phase_err_median_deg"] <= spec.get(
         "max_phase_err_deg", 5.0
     )
+    resid = (err.get("data_residual") or {}).get("all")
+    if not ok and resid is not None and resid <= spec.get("max_data_residual", 0.01):
+        # The gains differ from the truth but reproduce the data as well: an
+        # equivalent solution, which is what a calibration has to find.
+        ok = True
+        err["note"] = "equivalent solution (reproduces the data)"
     return {"ok": bool(ok), **err}
 
 
@@ -223,6 +235,55 @@ def substation_mask(ms: Path) -> np.ndarray:
     return n < n.max()
 
 
+def true_model(data_ms: Path, truth_path: Path):
+    """Cross-correlation rows of the noiseless data and the true model V = G_p^-1 D G_q^-H.
+
+    Returns (time, antenna1, antenna2, data as (rows, chan, 2, 2), model likewise)."""
+    truth = np.load(truth_path)
+    gains, interval, times = truth["gains"], int(truth["interval"]), truth["times"]
+    t, a1, a2, d = _rows(data_ms)
+    cross = a1 != a2
+    t, a1, a2, d = t[cross], a1[cross], a2[cross], d[cross]
+    d = d.reshape(*d.shape[:2], 2, 2)
+    block = np.clip(np.searchsorted(times, t) // interval, 0, len(gains) - 1)
+    gp_inv = np.linalg.inv(gains[block, a1])[:, None]
+    gq_inv_h = np.conj(np.swapaxes(np.linalg.inv(gains[block, a2]), -1, -2))[:, None]
+    return t, a1, a2, d, gp_inv @ d @ gq_inv_h
+
+
+def baseline_kinds(data_ms: Path, a1: np.ndarray, a2: np.ndarray) -> np.ndarray:
+    sub = substation_mask(data_ms)
+    return np.where(sub[a1] & sub[a2], "sub-sub", np.where(sub[a1] | sub[a2], "full-sub", "full-full"))
+
+
+def data_residual(est: np.ndarray, data_ms: Path, truth_path: Path) -> dict:
+    """How well solved gains reproduce the data from the true model:
+    median |Ĝ_p V Ĝ_q^H - D| / median |D| over all four correlations, for the
+    accepted orientations (direct, inverse), overall and per baseline type. The
+    true gains give ~0. A solution that differs from the truth but reproduces the
+    data as well is an equivalent one (a degeneracy), not a wrong one."""
+    t, a1, a2, d, v = true_model(data_ms, truth_path)
+    if est.ndim == 5:
+        est = np.nanmean(est, axis=2)  # one solution across channels
+    truth = np.load(truth_path)
+    interval, times = int(truth["interval"]), truth["times"]
+    block = np.clip(np.searchsorted(times, t) // interval, 0, len(est) - 1)
+    kind = baseline_kinds(data_ms, a1, a2)
+    scale = float(np.nanmedian(np.abs(d)))
+    out = {}
+    for label, g in (("direct", est), ("inverse", _inv(est))):
+        gp = g[block, a1][:, None]
+        gq_h = np.conj(np.swapaxes(g[block, a2], -1, -2))[:, None]
+        with np.errstate(all="ignore"):
+            res = np.abs(gp @ v @ gq_h - d)
+        out[label] = {
+            "all": round(float(np.nanmedian(res)) / scale, 5),
+            **{k: round(float(np.nanmedian(res[kind == k])) / scale, 5) for k in np.unique(kind)},
+        }
+    best = min(out, key=lambda k: out[k]["all"] if np.isfinite(out[k]["all"]) else np.inf)
+    return {"orientation": best, **out[best]}
+
+
 def check_model(spec: dict, values: dict) -> dict:
     """A tool's model visibilities against the truth, per baseline type.
 
@@ -232,9 +293,7 @@ def check_model(spec: dict, values: dict) -> dict:
     full-full, full-sub and sub-sub baselines (stations with fewer elements
     than the largest are substations)."""
     data_ms, model_ms = _fmt(spec["data"], values), _fmt(spec["model"], values)
-    truth = np.load(_fmt(spec["truth"], values))
-    gains, interval, times = truth["gains"], int(truth["interval"]), truth["times"]
-    t_d, a1, a2, d = _rows(data_ms)
+    t_d, a1, a2, d, v = true_model(data_ms, _fmt(spec["truth"], values))
     t_m, b1, b2, m = _rows(model_ms)
     # Match rows by (time, antenna1, antenna2): the tool may write them in another order.
     key = {
@@ -243,15 +302,10 @@ def check_model(spec: dict, values: dict) -> dict:
     idx = np.array(
         [key.get((round(float(t), 3), int(p), int(q)), -1) for t, p, q in zip(t_d, a1, a2, strict=True)]
     )
-    keep = (idx >= 0) & (a1 != a2)
-    t_d, a1, a2, d, m = t_d[keep], a1[keep], a2[keep], d[keep], m[idx[keep]]
-    block = np.clip(np.searchsorted(times, t_d) // interval, 0, len(gains) - 1)
-    gp_inv = np.linalg.inv(gains[block, a1])[:, None]
-    gq_inv_h = np.conj(np.swapaxes(np.linalg.inv(gains[block, a2]), -1, -2))[:, None]
-    v = gp_inv @ d.reshape(*d.shape[:2], 2, 2) @ gq_inv_h
+    keep = idx >= 0
+    a1, a2, v, m = a1[keep], a2[keep], v[keep], m[idx[keep]]
     mm = m.reshape(*m.shape[:2], 2, 2)
-    sub = substation_mask(data_ms)
-    kind = np.where(sub[a1] & sub[a2], "sub-sub", np.where(sub[a1] | sub[a2], "full-sub", "full-full"))
+    kind = baseline_kinds(data_ms, a1, a2)
     out, ok = {}, True
     for k in ("full-full", "full-sub", "sub-sub"):
         sel = kind == k

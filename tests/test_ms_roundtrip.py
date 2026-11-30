@@ -196,3 +196,37 @@ def test_model_check_per_baseline_type(tmp_path):
     cross = check_model(spec, {})
     assert not cross["ok"] and cross["full-sub"]["XX"]["phase_err_median_deg"] < 0.01
     assert abs(cross["full-sub"]["XY"]["diff_rel_median"] - 0.05) < 0.01
+
+
+def test_data_residual_tells_wrong_from_equivalent_solutions(tmp_path):
+    from casacore.tables import table
+
+    from sksgpu.validate import data_residual
+
+    rng = np.random.default_rng(0)
+    stations = []
+    for i, n in enumerate((8, 8, 8, 4)):
+        el = np.column_stack([rng.uniform(-10, 10, n), rng.uniform(-10, 10, n), np.zeros(n)])
+        stations.append(Station(f"S{i}", f"S{i}", [100.0 * i, 50.0 * i, 0.0], 0.0, el, list(range(n))))
+    model = ArrayModel("mini", SITE.tolist(), stations)
+    ms = tmp_path / "data.ms"
+    _make_ms(ms, model, n_time=8)
+    with table(str(ms), readonly=False, ack=False) as t:  # a polarised model, like a beam's
+        d = t.getcol("DATA")
+        shape = d.shape[:2]
+        d = (rng.standard_normal((*shape, 4)) + 1j * rng.standard_normal((*shape, 4))).astype(np.complex64)
+        t.putcol("DATA", d)
+    corrupt_ms(ms, {"seed": 3, "gain_amp_sigma": 0.1, "gain_phase_sigma_deg": 30.0, "leakage_sigma": 0.02,
+                    "solution_interval_timesteps": 8}, tmp_path / "gains.npz")  # fmt: skip
+    truth = np.load(tmp_path / "gains.npz")["gains"]
+    exact = data_residual(truth, ms, tmp_path / "gains.npz")
+    assert exact["orientation"] == "direct" and exact["all"] < 1e-5
+    # A common phase on every station cancels in G_p V G_q^H: an equivalent solution.
+    assert data_residual(truth * np.exp(0.7j), ms, tmp_path / "gains.npz")["all"] < 1e-5
+    # Inverse-orientation solutions are recognised.
+    assert data_residual(np.linalg.inv(truth), ms, tmp_path / "gains.npz")["orientation"] == "inverse"
+    # +theta on X and -theta on Y for the stations other than 0 (DP3's pattern): wrong.
+    bad = truth.copy()
+    bad[:, 1:] = bad[:, 1:] @ np.diag(np.exp([0.24j, -0.24j]))
+    res = data_residual(bad, ms, tmp_path / "gains.npz")
+    assert res["all"] > 0.05 and res["full-full"] > 0.05
