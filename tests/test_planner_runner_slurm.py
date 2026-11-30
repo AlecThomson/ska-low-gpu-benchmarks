@@ -53,20 +53,18 @@ def test_plan_smoke_tier(cfg, env_dirs):
     assert beams == {"none", "analytic", "eep-grid", "eep-sph"}
     groups = group_by_dataset(plan.specs)
     assert groups[-1][0] is None  # dataset-free runs (OSKAR predict, beam) last
-    # DP3's only CUDA solver is diagonal: its GPU runs must not ask for full-Jones.
+    # DP3 runs on the CPU only, full-Jones.
     dp3 = [sp for sp in plan.specs if sp.task == "calibrate" and sp.tool == "dp3"]
-    assert {sp.device for sp in dp3} == {"cpu", "gpu"}
+    assert {sp.device for sp in dp3} == {"cpu"}
     for sp in dp3:
-        want = "diagonal" if sp.device == "gpu" else "fulljones"
-        assert f"ddecal.mode={want}" in sp.argv and sp.params["solve_mode"] == want
+        assert "ddecal.mode=fulljones" in sp.argv and sp.params["solve_mode"] == "fulljones"
+        assert "ddecal.usegpu=false" in sp.argv
     # hyperdrive's cpu image has no CUDA, and then no --cpu flag (clap rejects it).
     hd = [sp for sp in plan.specs if sp.tool.startswith("hyperdrive")]
     assert {sp.device for sp in hd} == {"cpu", "gpu"}
     assert not [sp for sp in hd if "--cpu" in sp.argv]
-    # DP3's CUDA solver takes dual visibilities only.
     for sp in dp3:
-        want = "dual" if sp.device == "gpu" else "full"
-        assert f"ddecal.datause={want}" in sp.argv and sp.params["datause"] == want
+        assert "ddecal.datause=full" in sp.argv and sp.params["datause"] == "full"
     # DP3 is told where the EEP data are, rather than relying on EveryBeam's default.
     data = {"eep-grid": "{eep_grid_file}", "eep-sph": "{feko_dir}"}
     for sp in plan.specs:

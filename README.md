@@ -11,7 +11,7 @@ each runtime scales.
 
 | Task | CPU | GPU |
 |---|---|---|
-| DI calibration (sky model + SKA-Low beam) | DP3 DDECal + EveryBeam; hyperdrive `--cpu` | DP3 DDECal (CUDA solver); hyperdrive (CUDA) |
+| DI calibration (sky model + SKA-Low beam) | DP3 DDECal + EveryBeam; hyperdrive | hyperdrive (CUDA); DP3 is CPU only |
 | DI calibration, same beam code in both tools | hyperdrive `--beam-type everybeam --cpu` | hyperdrive `--beam-type everybeam` |
 | Sky-model predict + subtract | DP3 Predict; hyperdrive `vis-subtract --cpu`; OSKAR | hyperdrive `vis-subtract`; OSKAR |
 | SKA-Low beam evaluation | EveryBeam; hyperbeam | hyperbeam (CUDA) |
