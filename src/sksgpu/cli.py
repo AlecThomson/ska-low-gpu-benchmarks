@@ -295,6 +295,11 @@ def cmd_trecs(cfg: Config, args) -> int:
         list_only=args.list,
         tier=args.tier or tcfg.get("tier") or "wide",
         min_flux_mjy=tcfg.get("min_flux_mjy"),
+        connections=int(args.connections or tcfg.get("connections") or 8),
+        use_mirrors=int(args.use_mirrors or tcfg.get("use_mirrors") or 3),
+        discover=as_bool(tcfg.get("discover_mirrors", True)),
+        hosts=tcfg.get("hosts") or None,
+        rank_only=args.action == "mirrors",
     )
     return 0
 
@@ -745,11 +750,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp.add_argument(
         "action",
-        choices=["fetch", "prepare"],
-        help="fetch: download a tier (then prepare it); prepare: compact the downloaded tier again",
+        choices=["fetch", "prepare", "mirrors"],
+        help="fetch: download a tier (then prepare it); prepare: compact the downloaded tier again; "
+        "mirrors: list the mirrors that serve it, fastest first, without downloading",
     )
     sp.add_argument("--tier", choices=["deep", "medium", "wide"], help="default: trecs.tier (wide)")
     sp.add_argument("--dest", help="directory (default: skymodel trecs.dir)")
+    sp.add_argument("--connections", type=int, help="transfers per mirror (default: trecs.connections, 8)")
+    sp.add_argument(
+        "--use-mirrors", type=int, help="mirrors to download from at once (default: trecs.use_mirrors, 3)"
+    )
     sp.add_argument(
         "--files", nargs="+", help="file names or glob patterns (default: the AGN and SFG catalogues)"
     )

@@ -112,10 +112,12 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    ```
 
    It downloads one tier of the release (`wide` by default; the tiers are
-   separate simulations, so they aren't mixed), from the CDS or a VizieR mirror
-   if the CDS is down, then keeps the sources above `trecs.min_flux_mjy` in a
-   compact `prepared_<tier>.fits`. Pass `--url` to use another mirror, or a
-   directory holding a copy.
+   separate simulations, so they aren't mixed), then keeps the sources above
+   `trecs.min_flux_mjy` in a compact `prepared_<tier>.fits`. It finds which
+   VizieR mirrors answer, times them (`sksgpu trecs mirrors` shows the
+   ranking), and downloads each file in pieces from the fastest few at once
+   (`--use-mirrors`, `--connections`). An interrupted download resumes. Pass
+   `--url` to add a mirror, or a directory holding a copy.
 
    To use your own source catalogue instead (e.g. GLEAM-X), set
    `SKSGPU_CATALOGUE`, map its columns in `config/skymodel.yaml`, and run with

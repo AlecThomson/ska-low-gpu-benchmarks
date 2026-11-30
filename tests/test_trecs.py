@@ -4,6 +4,7 @@ import gzip
 import http.server
 import json
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -39,6 +40,9 @@ AGN = b"".join(f"{i:<20d}\n".encode() for i in range(3))  # 3 x (20 + 1) bytes
 SFG = b"".join(f"{i:<20d}\n".encode() for i in range(2))
 
 
+SFG_GZ = gzip.compress(SFG, mtime=0)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     """Serves ReadMe, agn.dat (with Range support) and sfg.dat only gzipped under
     /VII/282/; a mirror under /m2/ without sfg.dat; /down/ answers 503."""
@@ -55,9 +59,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         "/bad/sfg.dat.gz": gzip.compress(SFG)[:-12],
         # Sends half of agn.dat on the first request, then closes the connection.
         "/flaky/agn.dat": AGN,
+        "/flaky/ReadMe": README.encode(),
+        # Ignores Range: always the whole file.
+        "/norange/ReadMe": README.encode(),
+        "/norange/agn.dat": AGN,
+        # Same-size copies of sfg.dat.gz, one with a damaged byte in the middle.
+        "/good/ReadMe": README.encode(),
+        "/good/sfg.dat.gz": SFG_GZ,
+        "/evil/ReadMe": README.encode(),
+        "/evil/sfg.dat.gz": SFG_GZ[: len(SFG_GZ) // 2]
+        + bytes([SFG_GZ[len(SFG_GZ) // 2] ^ 0xFF])
+        + SFG_GZ[len(SFG_GZ) // 2 + 1 :],
     }
     requests: list[str] = []
     flaky_served = False
+    delay: dict[str, float] = {}
 
     def do_GET(self):  # noqa: N802
         Handler.requests.append(self.path)
@@ -68,22 +84,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if body is None:
             self.send_error(404)
             return
-        start = 0
+        start, end = 0, len(body) - 1
         rng = self.headers.get("Range")
-        if rng:
-            start = int(rng.split("=")[1].split("-")[0])
+        if Handler.delay.get(self.path.split("/")[1]):
+            time.sleep(Handler.delay[self.path.split("/")[1]])
+        if rng and not self.path.startswith("/norange/"):
+            a, _, b = rng.split("=")[1].partition("-")
+            start, end = int(a), min(int(b), end) if b else end
+            if start > end:
+                self.send_error(416)
+                return
             self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
         else:
             self.send_response(200)
-        self.send_header("Content-Length", str(len(body) - start))
-        if start:
-            self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
+        self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
-        if self.path.startswith("/flaky/") and not Handler.flaky_served:
+        if self.path.startswith("/flaky/") and not Handler.flaky_served and end - start > 8:
             Handler.flaky_served = True
-            self.wfile.write(body[: len(body) // 2])
+            self.wfile.write(body[start : start + (end - start + 1) // 2])
             return
-        self.wfile.write(body[start:])
+        self.wfile.write(body[start : end + 1])
 
     def log_message(self, *args):
         pass
@@ -244,8 +265,9 @@ def test_fetch_falls_back_across_mirrors(server, tmp_path, no_sleep):
     # sfg.dat, which comes from the third.
     record = trecs.fetch(tmp_path, [down, m2, cds], tier=None)
     assert record["url"] == m2
-    assert record["files"]["agn.dat"]["from"] == m2 + "agn.dat"
-    assert record["files"]["sfg.dat"]["from"] == cds + "sfg.dat.gz"
+    # agn.dat is on both working mirrors (segments may come from either); sfg.dat only on one.
+    assert set(record["files"]["agn.dat"]["from"]) <= {m2 + "agn.dat", cds + "agn.dat"}
+    assert record["files"]["sfg.dat"]["from"] == [cds + "sfg.dat.gz"]
     assert (tmp_path / "sfg.dat").read_bytes() == SFG
     with pytest.raises(RuntimeError, match="no mirror served"):
         trecs.fetch(tmp_path / "x", [down], tier=None)
@@ -405,8 +427,81 @@ def test_partial_from_another_source_is_not_resumed(server, tmp_path, no_sleep):
 def test_damaged_gzip_falls_back_to_another_mirror(server, tmp_path, no_sleep):
     bad = server.removesuffix("VII/282/") + "bad/"
     record = trecs.fetch(tmp_path, [bad, server], tier=None)
-    assert record["files"]["sfg.dat"]["from"] == server + "sfg.dat.gz"
+    assert record["files"]["sfg.dat"]["from"] == [server + "sfg.dat.gz"]
     assert (tmp_path / "sfg.dat").read_bytes() == SFG
-    # The damaged copy was tried twice (the second time from scratch), then left behind.
-    assert Handler.requests.count("/bad/sfg.dat.gz") == 2
+    # Whichever copy was tried first, the damaged one leaves nothing behind.
     assert sorted(p.name for p in tmp_path.iterdir()) == ["ReadMe", "SOURCE.json", "agn.dat", "sfg.dat"]
+
+
+# --- parallel, segmented downloads (sksgpu.fetcher) ---------------------------
+@pytest.fixture
+def small_segments(monkeypatch):
+    from sksgpu import fetcher
+
+    monkeypatch.setattr(fetcher, "SEGMENT_BYTES", 16)
+    monkeypatch.setattr(fetcher.asyncio, "sleep", _no_async_sleep)
+    return fetcher
+
+
+async def _no_async_sleep(s, *a, **k):
+    return None
+
+
+def _root(server):
+    return server.removesuffix("VII/282/")
+
+
+def test_find_mirrors_tries_paths_and_drops_unknown_hosts(server):
+    import asyncio
+
+    from sksgpu import fetcher
+
+    host = _root(server).removeprefix("http://").rstrip("/")
+
+    async def go():
+        async with fetcher.session(4, trust_env=False) as sess:
+            return await fetcher.find_mirrors(
+                sess,
+                [],
+                [host, "no-such-host.invalid"],
+                ["/nowhere/", "/m2/"],
+                "ReadMe",
+                accept=lambda t: bool(trecs.parse_file_summary(t)),
+            )
+
+    found = asyncio.run(go())
+    assert [b for b, _ in found] == [_root(server) + "m2/"]
+
+
+def test_segments_come_from_several_mirrors(server, tmp_path, small_segments):
+    m2 = _root(server) + "m2/"
+    record = trecs.fetch(tmp_path, [server, m2], ["agn.dat"], connections=2, use_mirrors=2)
+    assert (tmp_path / "agn.dat").read_bytes() == AGN
+    assert sorted(record["files"]["agn.dat"]["from"]) == sorted([server + "agn.dat", m2 + "agn.dat"])
+    ranged = [p for p in Handler.requests if p.endswith("agn.dat")]
+    assert len(ranged) >= 4 + 2  # 4 segments, plus each mirror's size lookup
+    assert not [p for p in tmp_path.iterdir() if ".part" in p.name]
+
+
+def test_dropped_segment_is_resumed(server, tmp_path, small_segments):
+    trecs.fetch(tmp_path, _root(server) + "flaky/", ["agn.dat"], connections=1)
+    assert (tmp_path / "agn.dat").read_bytes() == AGN
+
+
+def test_server_without_ranges_sends_whole_file(server, tmp_path, small_segments):
+    trecs.fetch(tmp_path, _root(server) + "norange/", ["agn.dat"], connections=2)
+    assert (tmp_path / "agn.dat").read_bytes() == AGN
+    assert Handler.requests.count("/norange/agn.dat") == 2  # size lookup, then one download
+
+
+def test_differing_copies_end_with_the_right_file(server, tmp_path, small_segments):
+    evil, good = _root(server) + "evil/", _root(server) + "good/"
+    trecs.fetch(tmp_path, [evil, good], ["sfg.dat"], connections=1, use_mirrors=2)
+    assert (tmp_path / "sfg.dat").read_bytes() == SFG
+    assert not [p for p in tmp_path.iterdir() if ".part" in p.name or p.suffix == ".gz"]
+
+
+def test_a_file_no_mirror_serves_intact_is_reported(server, tmp_path, small_segments):
+    with pytest.raises(RuntimeError, match="did not download"):
+        trecs.fetch(tmp_path, [_root(server) + "evil/"], ["sfg.dat"], connections=2)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ReadMe"]
