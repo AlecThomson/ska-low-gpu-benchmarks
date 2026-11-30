@@ -173,6 +173,13 @@ calibration:
   solution_interval_timesteps: 8   # matches observation.yaml corruption interval
   dp3_solver: directioniterative
   mode: fulljones                  # DP3 runs on the CPU only
+  # Shortest baseline every calibrator uses, in wavelengths (DP3 uvlambdamin,
+  # hyperdrive --uvw-min, replacing its 50-lambda default). The model can't
+  # constrain baselines within a cluster (or between a station's substations).
+  # AA2 clusters span <= 147 m (<= 70 lambda at 143 MHz); clusters are >= 3.1 km
+  # apart (>= 1460 lambda at 140 MHz). 250 lambda (~535 m at 140 MHz) sits in
+  # that gap: recheck it if the observing frequency moves far from 140 MHz.
+  uv_min_lambda: 250
   # Calibration runs judged against the simulated gains: those calibrating with
   # the beam the simulation used. Others record their errors without a verdict.
   validate_beams: [analytic]

@@ -98,3 +98,24 @@ def test_build_aa2_variants(cfg):
     assert sum(s.n_elements for s in sub.stations) == 68 * 256
     smoke = build_array(cfg.array, "smoke")
     assert smoke.n_station == 11
+
+
+@needs_array
+def test_calibration_uv_cut_falls_in_the_cluster_gap(cfg):
+    """calibration.uv_min_lambda drops every intra-cluster (and so intra-station)
+    baseline and keeps every inter-cluster one, across the band of every tier.
+    Station-centre separations bound the projected baselines from above; the
+    inter-cluster ones are ~3 km, far from the cut even when foreshortened."""
+    from sksgpu.tasks.calibrate import uv_min_lambda
+    from sksgpu.telescope import build_array
+
+    c = 299_792_458.0
+    f_lo = float(cfg.observation["frequency"]["start_hz"])
+    f_hi = f_lo + max(float(t["reference"]["bandwidth_hz"]) for t in cfg.sizes["tiers"].values())
+    cut = uv_min_lambda(cfg)
+    for variant in ("aa2", "aa2_sub18_s", "aa2_sub12_s", "aa2_sub18_all", "smoke", "smoke_nosub"):
+        xyz = np.array([s.enu_m for s in build_array(cfg.array, variant).stations])
+        d = np.linalg.norm(xyz[:, None] - xyz[None], axis=-1)[np.triu_indices(len(xyz), 1)]
+        intra, inter = d[d < 1000.0], d[d >= 1000.0]
+        assert intra.max() * f_hi / c < cut / 2, variant  # excluded, with margin
+        assert inter.min() * f_lo / c > cut * 2, variant  # kept, with margin

@@ -230,3 +230,46 @@ def test_data_residual_tells_wrong_from_equivalent_solutions(tmp_path):
     bad[:, 1:] = bad[:, 1:] @ np.diag(np.exp([0.24j, -0.24j]))
     res = data_residual(bad, ms, tmp_path / "gains.npz")
     assert res["all"] > 0.05 and res["full-full"] > 0.05
+
+
+def test_data_residual_judges_only_the_baselines_above_the_uv_cut(tmp_path):
+    from casacore.tables import table
+
+    from sksgpu.validate import data_residual
+
+    model = _model()  # 3 stations: baselines 0-1, 0-2, 1-2
+    ms = tmp_path / "data.ms"
+    _make_ms(ms, model, n_time=8)
+    rng = np.random.default_rng(0)
+    with table(str(ms), readonly=False, ack=False) as t:
+        a1, a2 = t.getcol("ANTENNA1"), t.getcol("ANTENNA2")
+        uvw = np.zeros((t.nrows(), 3))
+        uvw[:, 0] = np.where((a1 == 0) & (a2 == 1), 1000.0, 10.0)  # 0-1 ~500λ, the others ~5λ
+        t.putcol("UVW", uvw)
+        d = t.getcol("DATA")
+        d = (rng.standard_normal(d.shape) + 1j * rng.standard_normal(d.shape)).astype(np.complex64)
+        t.putcol("DATA", d)
+    gains = tmp_path / "gains.npz"
+    corrupt_ms(ms, {"seed": 3, "gain_amp_sigma": 0.1, "gain_phase_sigma_deg": 30.0, "leakage_sigma": 0.02,
+                    "solution_interval_timesteps": 8}, gains)  # fmt: skip
+    truth = np.load(gains)["gains"]
+
+    def wrong(g, station, sign=1):
+        g = g.copy()
+        g[:, station] = g[:, station] @ np.diag(np.exp([sign * 0.24j, -sign * 0.24j]))
+        return g
+
+    # Station 2 is only on short baselines: wrong there is outside the cut, reported apart.
+    res = data_residual(wrong(truth, 2), ms, gains, uv_min_lambda=250.0)
+    assert res["all"] < 1e-5 and res["excluded"] > 0.05 and res["uv_min_lambda"] == 250.0
+    # Without the cut the same gains fail.
+    no_cut = data_residual(wrong(truth, 2), ms, gains)
+    assert no_cut["all"] > 0.05 and no_cut["excluded"] is None
+    # Station 1 is on the long baseline: wrong there fails with the cut too.
+    assert data_residual(wrong(truth, 1), ms, gains, uv_min_lambda=250.0)["all"] > 0.05
+    # Per-channel solutions (time, station, chan, 2, 2) are applied channel by channel:
+    # errors that cancel in the mean over channels are still errors.
+    per_chan = np.stack([truth, truth], axis=2)
+    assert data_residual(per_chan, ms, gains, uv_min_lambda=250.0)["all"] < 1e-5
+    per_chan = np.stack([wrong(truth, 1), wrong(truth, 1, sign=-1)], axis=2)
+    assert data_residual(per_chan, ms, gains, uv_min_lambda=250.0)["all"] > 0.05

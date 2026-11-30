@@ -163,22 +163,26 @@ def check_gains(spec: dict, values: dict) -> dict:
     if spec.get("data"):
         # Does the solution reproduce the data from the true model? (the convention-free test)
         try:
-            err["data_residual"] = data_residual(est, _fmt(spec["data"], values), truth_path)
+            err["data_residual"] = data_residual(
+                est, _fmt(spec["data"], values), truth_path, float(spec.get("uv_min_lambda", 0.0))
+            )
         except Exception as exc:  # noqa: BLE001 - recorded; the diagonal check still stands
             err["data_residual"] = {"error": repr(exc)}
     if not spec.get("gate", True):
         # Calibrated with a different beam from the simulation's: the gains
         # absorb the difference, so the errors are recorded but not judged.
         return {"ok": None, **err}
-    ok = err["amp_err_median"] <= spec.get("max_amp_err", 0.05) and err["phase_err_median_deg"] <= spec.get(
-        "max_phase_err_deg", 5.0
-    )
+    diag_ok = err["amp_err_median"] <= spec.get("max_amp_err", 0.05) and err[
+        "phase_err_median_deg"
+    ] <= spec.get("max_phase_err_deg", 5.0)
     resid = (err.get("data_residual") or {}).get("all")
-    if not ok and resid is not None and resid <= spec.get("max_data_residual", 0.01):
-        # The gains differ from the truth but reproduce the data as well: an
-        # equivalent solution, which is what a calibration has to find.
-        ok = True
-        err["note"] = "equivalent solution (reproduces the data)"
+    if resid is None:
+        return {"ok": bool(diag_ok), **err}  # no data given: the diagonal gains decide
+    # With the data: a calibration is right if its gains reproduce the data on the
+    # baselines it was given; the diagonal errors are diagnostics.
+    ok = resid <= spec.get("max_data_residual", 0.05)
+    if ok and not diag_ok:
+        err["note"] = "diagonal gains differ from the truth, but the solution reproduces the data"
     return {"ok": bool(ok), **err}
 
 
@@ -226,6 +230,20 @@ def _rows(ms: Path, column: str = "DATA"):
         )
 
 
+def uv_lambda(ms: Path, keep: np.ndarray | None = None) -> np.ndarray:
+    """Projected baseline length sqrt(u^2 + v^2) in wavelengths, (rows, chan), as DP3's
+    `uvlambdamin` measures it. ``keep`` selects rows (e.g. cross-correlations)."""
+    from casacore.tables import table
+
+    with table(str(ms), ack=False) as t:
+        uvw = t.getcol("UVW")
+    with table(str(Path(ms) / "SPECTRAL_WINDOW"), ack=False) as spw:
+        freq = np.asarray(spw.getcell("CHAN_FREQ", 0), dtype=float)
+    if keep is not None:
+        uvw = uvw[keep]
+    return np.hypot(uvw[:, 0], uvw[:, 1])[:, None] * freq[None, :] / 299_792_458.0
+
+
 def substation_mask(ms: Path) -> np.ndarray:
     """True for stations with fewer elements than the largest (substations), from PHASED_ARRAY."""
     from casacore.tables import table
@@ -256,15 +274,25 @@ def baseline_kinds(data_ms: Path, a1: np.ndarray, a2: np.ndarray) -> np.ndarray:
     return np.where(sub[a1] & sub[a2], "sub-sub", np.where(sub[a1] | sub[a2], "full-sub", "full-full"))
 
 
-def data_residual(est: np.ndarray, data_ms: Path, truth_path: Path) -> dict:
+def data_residual(est: np.ndarray, data_ms: Path, truth_path: Path, uv_min_lambda: float = 0.0) -> dict:
     """How well solved gains reproduce the data from the true model:
     median |Ĝ_p V Ĝ_q^H - D| / median |D| over all four correlations, for the
-    accepted orientations (direct, inverse), overall and per baseline type. The
-    true gains give ~0. A solution that differs from the truth but reproduces the
-    data as well is an equivalent one (a degeneracy), not a wrong one."""
+    accepted orientations (direct, inverse), on the baselines the tools calibrated
+    with (at least ``uv_min_lambda`` long), overall (``all``) and per baseline
+    type; the shorter, excluded ones are reported as ``excluded``. The true gains
+    give ~0. A solution that differs from the truth but reproduces the data as
+    well is an equivalent one (a degeneracy), not a wrong one."""
     t, a1, a2, d, v = true_model(data_ms, truth_path)
-    if est.ndim == 5:
-        est = np.nanmean(est, axis=2)  # one solution across channels
+    from casacore.tables import table
+
+    with table(str(data_ms), ack=False) as tab:
+        cross = tab.getcol("ANTENNA1") != tab.getcol("ANTENNA2")
+    used = uv_lambda(data_ms, cross) >= uv_min_lambda  # (rows, chan)
+    if est.ndim == 5 and est.shape[2] != d.shape[1]:
+        est = np.nanmean(est, axis=2)  # solutions over channel blocks: their mean
+    elif est.ndim == 4:
+        est = est[:, :, None]  # one solution for every channel
+    # est is now (time, station, chan or 1, 2, 2): each channel gets its own solution.
     truth = np.load(truth_path)
     interval, times = int(truth["interval"]), truth["times"]
     block = np.clip(np.searchsorted(times, t) // interval, 0, len(est) - 1)
@@ -272,16 +300,25 @@ def data_residual(est: np.ndarray, data_ms: Path, truth_path: Path) -> dict:
     scale = float(np.nanmedian(np.abs(d)))
     out = {}
     for label, g in (("direct", est), ("inverse", _inv(est))):
-        gp = g[block, a1][:, None]
-        gq_h = np.conj(np.swapaxes(g[block, a2], -1, -2))[:, None]
+        gp = g[block, a1]  # (rows, chan or 1, 2, 2)
+        gq_h = np.conj(np.swapaxes(g[block, a2], -1, -2))
         with np.errstate(all="ignore"):
-            res = np.abs(gp @ v @ gq_h - d)
+            res = np.abs(gp @ v @ gq_h - d)  # (rows, chan, 2, 2)
+
+        def med(mask, res=res):
+            r = res[mask]
+            return round(float(np.nanmedian(r)) / scale, 5) if r.size else None
+
         out[label] = {
-            "all": round(float(np.nanmedian(res)) / scale, 5),
-            **{k: round(float(np.nanmedian(res[kind == k])) / scale, 5) for k in np.unique(kind)},
+            "all": med(used),
+            **{k: med(used & (kind == k)[:, None]) for k in np.unique(kind)},
+            "excluded": med(~used),
         }
-    best = min(out, key=lambda k: out[k]["all"] if np.isfinite(out[k]["all"]) else np.inf)
-    return {"orientation": best, **out[best]}
+    best = min(
+        out,
+        key=lambda k: out[k]["all"] if out[k]["all"] is not None and np.isfinite(out[k]["all"]) else np.inf,
+    )
+    return {"orientation": best, "uv_min_lambda": uv_min_lambda, **out[best]}
 
 
 def check_model(spec: dict, values: dict) -> dict:

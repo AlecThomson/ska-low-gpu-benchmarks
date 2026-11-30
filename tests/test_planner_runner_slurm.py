@@ -71,6 +71,18 @@ def test_plan_smoke_tier(cfg, env_dirs):
     assert not [sp for sp in hd if "--cpu" in sp.argv]
     for sp in dp3:
         assert "ddecal.datause=full" in sp.argv and sp.params["datause"] == "full"
+    # Every calibrator gets the same uv-cut (in wavelengths) and solves per channel.
+    cal = [sp for sp in plan.specs if sp.task == "calibrate"]
+    assert {sp.params["uv_min_lambda"] for sp in cal} == {250.0}
+    for sp in cal:
+        argv = " ".join(sp.argv)
+        if sp.tool == "dp3":
+            assert "ddecal.uvlambdamin=250" in sp.argv and "ddecal.nchan=1" in sp.argv
+        elif sp.tool == "dp3-gaincal":
+            assert "gaincal.uvlambdamin=250" in sp.argv and "gaincal.nchan=1" in sp.argv
+        else:
+            assert "--uvw-min 250l" in argv and "--freq-average" not in argv
+        assert sp.validate["uv_min_lambda"] == 250.0 and sp.validate["data"] == "{ms}"
     # DP3 is told where the EEP data are, rather than relying on EveryBeam's default.
     data = {"eep-grid": "{eep_grid_file}", "eep-sph": "{feko_dir}"}
     for sp in plan.specs:
@@ -326,3 +338,39 @@ def test_dp3_beam_interval_fits_the_observation(cfg, env_dirs):
     for sp in dp3:
         (arg,) = [a for a in sp.argv if ".beam_interval=" in a]
         assert float(arg.split("=")[1]) == min(dur, cfg.tools["beam_cadence"]["time_interval_s"])
+
+
+def test_gains_pass_or_fail_on_the_data_residual(cfg, tmp_path, monkeypatch):
+    import numpy as np
+
+    from sksgpu import validate
+
+    truth = np.tile(np.eye(2, dtype=complex), (1, 3, 1, 1))
+    est = truth.copy()
+    est[0, 1:] *= np.exp(0.5j * np.array([1, -1]))[:, None]  # diagonal phases off by ~29 deg
+    np.savez(tmp_path / "truth.npz", gains=truth)
+    (tmp_path / "sols.fits").write_bytes(b"x")
+    monkeypatch.setattr(validate, "read_hyperdrive_solutions", lambda p: est)
+    spec = {
+        "format": "hyperdrive",
+        "solutions": str(tmp_path / "sols.fits"),
+        "truth": str(tmp_path / "truth.npz"),
+        "uv_min_lambda": 250.0,
+        "gate": True,
+    }
+    seen = {}
+
+    def fake(est, ms, truth_path, uv_min_lambda):
+        seen["uv_min_lambda"] = uv_min_lambda
+        return {"orientation": "direct", "uv_min_lambda": uv_min_lambda, "all": resid}
+
+    monkeypatch.setattr(validate, "data_residual", fake)
+    # The diagonal check alone fails these gains...
+    assert validate.check_gains(spec, {})["ok"] is False
+    # ...but with the data, a small residual on the calibrated baselines passes them,
+    resid = 0.01
+    good = validate.check_gains({**spec, "data": "x.ms"}, {})
+    assert good["ok"] is True and "note" in good and seen["uv_min_lambda"] == 250.0
+    # and a large one fails them.
+    resid = 0.2
+    assert validate.check_gains({**spec, "data": "x.ms"}, {})["ok"] is False

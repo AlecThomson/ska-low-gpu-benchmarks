@@ -30,7 +30,12 @@ from . import (
 TASK = "calibrate"
 # Versions the gain check (2: also judged by how well the gains reproduce the data),
 # so a changed check judges the runs again instead of resuming them as done.
-CHECK = 2
+CHECK = 3  # 3: with the shared uv-cut (calibration.uv_min_lambda)
+
+
+def uv_min_lambda(cfg) -> float:
+    """The shortest baseline every calibrator uses, in wavelengths (calibration.uv_min_lambda)."""
+    return float((cfg.tools.get("calibration") or {}).get("uv_min_lambda", 250))
 
 
 def gains_gate(cfg, point) -> bool:
@@ -60,7 +65,8 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
         f"ddecal.sourcedb={{sky_dir}}/cal_{n}.skymodel",
         "ddecal.h5parm={out}/sols.h5",
         f"ddecal.solint={cal.get('solution_interval_timesteps', 8)}",
-        "ddecal.nchan=0",
+        "ddecal.nchan=1",  # a solution per channel, as hyperdrive solves each channel
+        f"ddecal.uvlambdamin={uv_min_lambda(cfg):g}",
         f"ddecal.maxiter={cal.get('max_iterations', 50)}",
         f"ddecal.tolerance={cal.get('stop_threshold', 1e-8)}",
         f"ddecal.solveralgorithm={cal.get('dp3_solver', 'directioniterative')}",
@@ -86,7 +92,13 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
         task=TASK,
         tool="dp3",
         device=device,
-        params={**base_params(point, ds), "solve_mode": mode, "datause": datause, "check": CHECK},
+        params={
+            **base_params(point, ds),
+            "solve_mode": mode,
+            "datause": datause,
+            "check": CHECK,
+            "uv_min_lambda": uv_min_lambda(cfg),
+        },
         argv=argv,
         container="astron",
         dataset=ds.name,
@@ -99,6 +111,7 @@ def _dp3(cfg, point, ds, device: str) -> RunSpec:
             "solutions": "{out}/sols.h5",
             "truth": "{gains_truth}",
             "data": "{ms}",
+            "uv_min_lambda": uv_min_lambda(cfg),
             "gate": gains_gate(cfg, point),
         },
     )
@@ -137,7 +150,8 @@ def _dp3_gaincal(cfg, point, ds) -> RunSpec:
         f"gaincal.sourcedb={{sky_dir}}/cal_{point['n_src']}.skymodel",
         "gaincal.parmdb={out}/sols.h5",  # a .h5 name makes GainCal write an h5parm
         f"gaincal.solint={cal.get('solution_interval_timesteps', 8)}",
-        "gaincal.nchan=0",
+        "gaincal.nchan=1",  # a solution per channel, as hyperdrive solves each channel
+        f"gaincal.uvlambdamin={uv_min_lambda(cfg):g}",
         f"gaincal.maxiter={cal.get('max_iterations', 50)}",
         f"gaincal.tolerance={cal.get('stop_threshold', 1e-8)}",
         *_dp3_beam_args(cfg, point, "gaincal"),
@@ -146,7 +160,12 @@ def _dp3_gaincal(cfg, point, ds) -> RunSpec:
         task=TASK,
         tool="dp3-gaincal",
         device="cpu",
-        params={**base_params(point, ds), "solve_mode": mode, "check": CHECK},
+        params={
+            **base_params(point, ds),
+            "solve_mode": mode,
+            "check": CHECK,
+            "uv_min_lambda": uv_min_lambda(cfg),
+        },
         argv=argv,
         container="astron",
         dataset=ds.name,
@@ -158,6 +177,7 @@ def _dp3_gaincal(cfg, point, ds) -> RunSpec:
             "solutions": "{out}/sols.h5",
             "truth": "{gains_truth}",
             "data": "{ms}",
+            "uv_min_lambda": uv_min_lambda(cfg),
             "gate": gains_gate(cfg, point),
         },
     )
@@ -185,6 +205,9 @@ def _hyperdrive(cfg, point, ds, device: str, variant: str, everybeam: bool) -> R
         "{out}/sols.fits",
         "--timesteps-per-timeblock",
         str(cal.get("solution_interval_timesteps", 8)),
+        # The same uv-cut as DP3, replacing hyperdrive's own default (50λ).
+        "--uvw-min",
+        f"{uv_min_lambda(cfg):g}l",
         "--max-iterations",
         str(cal.get("max_iterations", 50)),
         "--stop-thresh",
@@ -215,7 +238,7 @@ def _hyperdrive(cfg, point, ds, device: str, variant: str, everybeam: bool) -> R
         task=TASK,
         tool="hyperdrive-everybeam" if everybeam else "hyperdrive",
         device=device,
-        params={**base_params(point, ds), "check": CHECK},
+        params={**base_params(point, ds), "check": CHECK, "uv_min_lambda": uv_min_lambda(cfg)},
         argv=argv,
         container=hyperdrive_container(variant),
         dataset=ds.name,
@@ -229,6 +252,7 @@ def _hyperdrive(cfg, point, ds, device: str, variant: str, everybeam: bool) -> R
             "solutions": "{out}/sols.fits",
             "truth": "{gains_truth}",
             "data": "{ms}",
+            "uv_min_lambda": uv_min_lambda(cfg),
             "gate": gains_gate(cfg, point),
         },
     )
