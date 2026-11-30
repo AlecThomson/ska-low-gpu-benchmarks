@@ -43,6 +43,9 @@ def _dp3(cfg, point, ds) -> RunSpec:
             "predict.beammode=default",
             f"predict.elementmodel={names['everybeam']}",
         ]
+        data = beam_data_placeholder(point["beam"])
+        if data:  # the EEP grid file or the FEKO directory, not EveryBeam's default
+            argv += [f"predict.coefficients_path={data}"]
         argv += [str(a).replace("ddecal.", "predict.") for a in (cfg.tools.get("dp3_beam_args") or [])]
     return RunSpec(
         task=TASK,

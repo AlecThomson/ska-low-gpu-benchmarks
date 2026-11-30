@@ -52,9 +52,10 @@ timesteps follow from them.
   as DP3 does. Comparing it with hyperdrive's own beam separates the speed of
   the beam code from the speed of the predict and solve.
 - **DP3 on GPU.** DP3's only CUDA solver is the diagonal direction-iterative
-  one, so DP3's GPU runs solve in `diagonal` mode
-  (`calibration.dp3_gpu_mode`) while its CPU runs solve full-Jones. Each row
-  records the mode in `solve_mode`.
+  one, and it takes only the XX and YY visibilities. So DP3's GPU runs solve in
+  `diagonal` mode (`calibration.dp3_gpu_mode`) with `datause=dual`, while its
+  CPU runs solve full-Jones from all four correlations. Each row records the
+  mode in `solve_mode` and the data used in `datause`.
 - **Same cores.** CPU and GPU runs get the same number of cores (32); GPU runs
   also get one GPU. Nodes aren't allocated exclusively, so each run records the
   node's load average. Each row also records the CPU and GPU models, the cores

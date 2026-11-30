@@ -168,7 +168,10 @@ RUN cmake -S /src/casacore -B /tmp/casacore -G Ninja \
 # copy on EveryBeam's public include path would shadow.
 ARG MARCH
 COPY --from=everybeam-src / /src/everybeam
-RUN cmake-install /src/everybeam /opt/everybeam \
+# The gridded EEP model loaded a copy of its grid per station (see the patch).
+COPY everybeam-eep-cache.patch /src/
+RUN patch -p1 -d /src/everybeam < /src/everybeam-eep-cache.patch \
+ && cmake-install /src/everybeam /opt/everybeam \
         -DBUILD_WITH_PYTHON=ON \
         -DPython3_EXECUTABLE=/usr/bin/python3 \
         -DPython3_LIBRARY_DIR=/opt/everybeam/python \

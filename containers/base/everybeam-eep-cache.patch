@@ -1,0 +1,54 @@
+EveryBeam ea7d377: load each gridded EEP file once, not once per station.
+
+ElementResponse::GetInstance() is called by every Station, and for
+kGriddedEep it built a new EepGridElementResponse each time, each reading
+and holding the whole grid (Phi x Theta x Freq x 2x2 complex doubles). With
+SKA-Low's 50-315 MHz grid that is GBs per station: the smoke test's 11
+stations ran a 32 GB job out of memory, and AA2 with substations has 272.
+The response is immutable once loaded, so one instance per (file, is_oskar)
+is shared, as LOBESElementResponse::GetInstance already does for its model.
+Applied by containers/base/Dockerfile; drop it once upstream EveryBeam
+caches the grid.
+
+diff --git a/cpp/elementresponsefactory.cc b/cpp/elementresponsefactory.cc
+index 5c3942f..e34c8da 100644
+--- a/cpp/elementresponsefactory.cc
++++ b/cpp/elementresponsefactory.cc
+@@ -7,6 +7,9 @@
+ #include "elementresponse.h"
+ 
+ #include <iostream>
++#include <map>
++#include <mutex>
++#include <utility>
+ 
+ #include "eep/eepgridelementresponse.h"
+ #include "hamaker/hamakerelementresponse.h"
+@@ -62,8 +65,25 @@ std::shared_ptr<const ElementResponse> ElementResponse::GetInstance(
+             "EEP grid element response model requires a path to the EEP "
+             "grid file.");
+       }
+-      return std::make_shared<EepGridElementResponse>(options.coeff_path,
+-                                                      options.is_oskar);
++      {
++        // Every station asks for its own element response, and each
++        // EepGridElementResponse holds the whole grid (GBs for a wide band),
++        // so share one per file instead of loading a copy per station.
++        static std::mutex mutex;
++        static std::map<std::pair<std::string, bool>,
++                        std::weak_ptr<const ElementResponse>>
++            cache;
++        const std::lock_guard<std::mutex> lock(mutex);
++        std::weak_ptr<const ElementResponse>& entry =
++            cache[{options.coeff_path, options.is_oskar}];
++        std::shared_ptr<const ElementResponse> response = entry.lock();
++        if (!response) {
++          response = std::make_shared<EepGridElementResponse>(
++              options.coeff_path, options.is_oskar);
++          entry = response;
++        }
++        return response;
++      }
+     default:
+       std::stringstream message;
+       message << "The requested element response model '"

@@ -21,12 +21,15 @@ ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 # Wheels: the image is read-only under Apptainer, so bytecode is compiled at
 # install time (pip's default).
+# The checks here only locate modules (find_spec), never import compiled code:
+# it uses the target's -march, which the build machine may lack (SIGILL).
+# containers/smoke.sh imports everything, and skips on such a machine.
 RUN python3 -m venv /opt/venv \
  && /opt/venv/bin/pip install \
         "numpy==${NUMPY}" "h5py==${H5PY}" "casadata==${CASADATA}" "pyyaml==${PYYAML}" \
  && site=$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["platlib"])') \
  && echo /opt/everybeam/python > "${site}/everybeam.pth" \
- && /opt/venv/bin/python -c "import everybeam; print('everybeam', everybeam.__file__)"
+ && /opt/venv/bin/python -c "import importlib.util as u; print('everybeam', u.find_spec('everybeam').origin)"
 
 # python-casacore against the core stages' casacore (which has casa_python3,
 # compiled against the same NumPy), not the PyPI wheel with its own casacore.
@@ -34,7 +37,7 @@ ARG PYTHON_CASACORE
 RUN /opt/venv/bin/pip install --no-binary python-casacore \
         --config-settings=cmake.define.CASACORE_ROOT_DIR=/opt/casacore \
         "python-casacore==${PYTHON_CASACORE}" \
- && /opt/venv/bin/python -c "import casacore.tables, casacore.measures; print('python-casacore ok')"
+ && /opt/venv/bin/python -c "import importlib.util as u; print('python-casacore', u.find_spec('casacore.tables').origin)"
 
 # ducc0 from source with the target's instruction set. Its default
 # ("native-strip") would tune for the build machine, so build it portable and
@@ -54,10 +57,11 @@ RUN if [[ "${GPU}" == cuda ]]; then \
 # (Not imported here: without a GPU driver that's only a test of the build
 # machine. containers/smoke.sh imports everything in the finished image.)
 
-# hyperbeam with the SKA-Low models. With an explicit --target, RUSTFLAGS
+# hyperbeam with the SKA-Low models, linked to Ubuntu's shared HDF5 (the bundled
+# static one has no zlib for gzip-compressed beam files). With an explicit --target, RUSTFLAGS
 # apply to hyperbeam but not to build scripts (which run on the build machine).
 COPY --from=hyperbeam-src / /src/mwa_hyperbeam
-RUN features="python,hdf5-static" \
+RUN features="python" \
  && if [[ "${GPU}" == cuda ]]; then \
         features="${features},cuda"; \
         export HYPERBEAM_CUDA_COMPUTE="${CUDA_ARCH%%;*}"; \
