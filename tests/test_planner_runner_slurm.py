@@ -36,10 +36,11 @@ def test_fill_placeholders():
         fill(["{nope}"], {})
 
 
-def test_shard_round_robin():
-    groups = [("d0", []), ("d1", []), ("d2", [])]
-    assert [g[0] for g in shard(groups, 0, 2)] == ["d0", "d2"]
-    assert [g[0] for g in shard(groups, 1, 2)] == ["d1"]
+def test_shard_takes_every_nth_run():
+    runs = ["r0", "r1", "r2", "r3", "r4"]
+    assert shard(runs, 0, 2) == ["r0", "r2", "r4"] and shard(runs, 1, 2) == ["r1", "r3"]
+    # One task per run (as `submit` sizes the arrays): task i runs run i.
+    assert [shard(runs, i, len(runs)) for i in range(len(runs))] == [[r] for r in runs]
 
 
 @needs_array

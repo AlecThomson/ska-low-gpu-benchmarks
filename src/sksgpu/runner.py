@@ -607,9 +607,10 @@ def group_by_dataset(specs: list[RunSpec]) -> list[tuple[str | None, list[RunSpe
     return sorted(groups.items(), key=lambda kv: (kv[0] is None, str(kv[0])))
 
 
-def shard(groups: list, index: int, count: int) -> list:
-    """Round-robin dataset groups over ``count`` shards (Slurm array tasks)."""
-    return [g for i, g in enumerate(groups) if i % count == index]
+def shard(specs: list, index: int, count: int) -> list:
+    """Shard ``index`` of ``count``: runs index, index + count, ... (`submit` makes one
+    array task per run, so each task gets one run)."""
+    return specs[index::count]
 
 
 def spec_to_json(spec: RunSpec) -> dict:

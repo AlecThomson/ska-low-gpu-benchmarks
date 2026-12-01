@@ -6,7 +6,6 @@
   reasons), array tasks counted per state, and whether Slurm answered.
 * ``latest_results`` / ``tally``: each planned run's newest result on the
   current version of its dataset, counted per task and device.
-* ``shard_progress``: runs done per array task (shard).
 * ``now_running``: what each running array task is doing, from its log.
 * ``clean_log``: a run's log without the ``/usr/bin/time -v`` block and
   apptainer's INFO lines.
@@ -118,23 +117,6 @@ def slurm_jobs(ids: list[str]) -> tuple[dict[str, list[dict]], dict[str, str], s
     return parse_sacct(acct), parse_squeue(queue), err
 
 
-def task_states(rows: list[dict]) -> dict[int, str]:
-    """Array task index -> state, from a job's sacct rows (pending ranges expanded)."""
-    out: dict[int, str] = {}
-    for r in rows:
-        task = r["task"]
-        if task.startswith("["):
-            for part in task.strip("[]").split("%")[0].split(","):
-                if "-" in part:
-                    a, b = part.split("-", 1)
-                    out.update({i: r["state"] for i in range(int(a), int(b) + 1)})
-                elif part.strip():
-                    out[int(part)] = r["state"]
-        elif task.isdigit():
-            out[int(task)] = r["state"]
-    return out
-
-
 def job_summary(rows: list[dict], reasons: dict[str, str], job_id: str) -> tuple[str, bool]:
     """One line per job: task counts per state and pending reasons; and whether it may
     still be active. A job is finished only when sacct has rows for it, all in a final
@@ -200,20 +182,6 @@ def tally(specs, latest: dict[str, dict], rerun: bool = False) -> dict[tuple[str
             v = "re-run"
         out[(s.task, s.device)][v] += 1
     return dict(out)
-
-
-def shard_progress(shards: list[list], latest: dict[str, dict]) -> list[dict]:
-    """For each shard (the runs one array task runs): runs planned, runs with a current
-    result, and how many of those failed or are invalid. Facts only, no estimates."""
-    out = []
-    for runs in shards:
-        verdicts = [verdict(latest.get(s.run_id)) for s in runs]
-        out.append({
-            "planned": len(runs),
-            "done": sum(v != "to run" for v in verdicts),
-            "bad": sum(v in ("failed", "invalid") for v in verdicts),
-        })  # fmt: skip
-    return out
 
 
 STARTING = re.compile(

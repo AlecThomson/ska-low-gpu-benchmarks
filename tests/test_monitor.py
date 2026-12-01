@@ -92,9 +92,6 @@ def test_tally_counts_only_current_results_and_estimates_time_left():
     counts = monitor.tally(specs, latest)
     assert dict(counts[("calibrate", "cpu")]) == {"valid": 1, "invalid": 1, "failed": 1, "to run": 1}
     assert dict(counts[("kernel", "gpu")]) == {"ran": 1}
-    # Per shard: runs with a current result, and how many failed or are invalid.
-    progress = monitor.shard_progress([specs[:2], specs[2:]], latest)
-    assert progress == [{"planned": 2, "done": 2, "bad": 1}, {"planned": 3, "done": 2, "bad": 1}]
 
 
 def test_slurm_not_answering_is_not_finished(monkeypatch):
@@ -119,9 +116,6 @@ def test_slurm_not_answering_is_not_finished(monkeypatch):
     done = monitor.parse_sacct("1|a|COMPLETED|00:01:00|0:0\n")["1"]
     assert monitor.job_summary(done, {}, "1") == ("1 completed", False)
     assert monitor.job_summary(done, {"1": ""}, "1")[1] is True
-    # Array task states, pending ranges expanded.
-    assert monitor.task_states(monitor.parse_sacct(SACCT)["39365435"]) == {
-        0: "RUNNING", 1: "FAILED", 2: "PENDING", 3: "PENDING"}  # fmt: skip
 
 
 def test_submission_record_roundtrip(tmp_path):
@@ -164,14 +158,8 @@ def test_status_logs_and_collect(cfg, env_dirs, monkeypatch, tmp_path, capsys):
     text, active, err = cli.status_text(cfg, "S")
     assert active and err is None and "1 running, 2 pending (Resources), 1 failed" in text
     assert f"{len(specs)} planned" in text and "Error: something broke" in text
-    # Each array task's shard of the cpu plan: runs done, and what it's on now; no estimates.
-    cpu = build_plan(cfg, "S", device="cpu").specs
-    from sksgpu.runner import group_by_dataset, shard
-
-    shard0 = [s.run_id for _, runs in shard(group_by_dataset(cpu), 0, 4) for s in runs]
-    done0 = sum(r in shard0 for r in (specs[0].run_id, specs[1].run_id))
-    assert f"sksgpu-S-cpu_0   running     {done0}/{len(shard0)} runs done" in text
-    assert "sksgpu-S-cpu_2   pending" in text and "time left" not in text
+    # Only what's running is listed per task (one task per run); no estimates.
+    assert "sksgpu-S-cpu_2" not in text and "time left" not in text
 
     assert cli.main(["logs", "--tier", "S"]) == 0
     out = capsys.readouterr().out
@@ -257,7 +245,7 @@ def test_watch_keeps_going_until_every_job_is_finished(cfg, env_dirs, monkeypatc
     assert "Slurm didn't answer: sacct didn't answer" in out
     assert "refresh failed at" in out and "half-written" in out
     assert "Slurm last answered" not in out.split("refresh failed")[0]
-    assert len(builds) == 2  # the plans are built once per watch (all, cpu), not per refresh
+    assert len(builds) == 1  # the plan is built once per watch, not per refresh
     assert "1 completed, 1 failed" in (res / "status.md").read_text()
 
     # Ctrl-C stops a watch cleanly.

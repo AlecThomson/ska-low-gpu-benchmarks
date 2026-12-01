@@ -171,8 +171,8 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
 6. Follow it. `status` shows the Slurm jobs (with why any are pending), what
    each running task is on, how many runs per task and device have passed,
    failed or are still to run, and the latest failures. Each benchmark array
-   task's line shows its runs done out of its shard and the run it's on, with
-   how long that has taken. Nothing is estimated. `--watch` keeps refreshing
+   has one task per run, so Slurm runs as many at once as it can; each running
+   task's line shows its run and how long it has taken. Nothing is estimated. `--watch` keeps refreshing
    until every job is finished, also while Slurm doesn't answer (it says so) or
    a refresh fails; Ctrl-C stops it. Every minute, by default:
 
