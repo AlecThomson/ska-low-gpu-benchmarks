@@ -159,12 +159,14 @@ def array_job(
     repeats: int | None = None,
     warmup: int | None = None,
     shards: int | None = None,
+    run_ids: list[str] | None = None,
 ) -> Job:
-    """A job array running a tier's runs for one device, in ``shards`` tasks (`submit`
-    gives one task per run). ``repeats``/``warmup`` override sizes.yaml (the smoke
-    test runs each once)."""
+    """A job array running a tier's runs for one device: one task per run in
+    ``run_ids`` (what `submit` does), or else ``shards`` tasks splitting the plan.
+    ``repeats``/``warmup`` override sizes.yaml (the smoke test runs each once)."""
     sksgpu = sksgpu or sksgpu_command()
-    shards = int(shards or 1)
+    shards = len(run_ids) if run_ids else int(shards or 1)
+    run = f"{sksgpu} run --tier {tier} --device {device}"
     extra = "".join(f" --task {shlex.quote(t)}" for t in tasks or [])
     if repeats is not None:
         extra += f" --repeats {int(repeats)}"
@@ -174,7 +176,9 @@ def array_job(
         name=f"sksgpu-{tier}-{device}",
         device=device,
         command=(
-            f"{sksgpu} run --tier {tier} --device {device} --shard ${{SLURM_ARRAY_TASK_ID}}/{shards}{extra}"
+            f'ids=({" ".join(run_ids)}) && {run} --run-id "${{ids[$SLURM_ARRAY_TASK_ID]}}"{extra}'
+            if run_ids
+            else f"{run} --shard ${{SLURM_ARRAY_TASK_ID}}/{shards}{extra}"
         ),
         log=str(log_dir / "%x-%A_%a.out"),
         qos=tier_qos(cfg, tier, device) or "",

@@ -165,6 +165,8 @@ def latest_results(specs, stamps: dict, records: list[dict]) -> dict[str, dict]:
 def verdict(rec: dict | None) -> str:
     if rec is None:
         return "to run"
+    if rec.get("status") == "timeout":
+        return "timeout"  # took longer than its time budget: a result, not re-run
     if rec.get("status") != "ok":
         return "failed"
     v = rec.get("valid")

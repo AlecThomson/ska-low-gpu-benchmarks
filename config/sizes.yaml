@@ -33,6 +33,10 @@ tiers:
       beam_grid_size: 8           # EveryBeam's batched comparison (CPU run): 8x8 directions, not 64x64
     corruption:
       noise_rms_jy: 0.0           # overrides observation.yaml's corruption for this tier
+    # Judge calibration gains (and model visibilities) against the truth: only here,
+    # where the data are noiseless and their sky is the model. Other tiers record
+    # the errors without a pass/fail (noise and an incomplete model bias the gains).
+    judge_gains: true
     sweeps:
       calibrate:
         array: [smoke_nosub, smoke]

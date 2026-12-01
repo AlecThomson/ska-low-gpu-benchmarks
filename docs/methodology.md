@@ -110,11 +110,17 @@ timesteps follow from them.
     relative X/Y phase of a group of substations is only weakly constrained
     by the longer baselines, so such a solution is an equivalent one, not a
     wrong one. Only calibrations with the simulation's beam (`analytic`) are
-    judged; with other beams the gains absorb the beam difference;
+    judged, and only in tier S, whose data are noiseless and whose sky is the
+    model (`judge_gains`). With other beams the gains absorb the beam
+    difference; in tiers M and L, noise and a model of 100–10,000 of the
+    sky's 200,000 sources bias the gains by a few per cent, the same for
+    every tool. There the errors and residuals are recorded, not judged;
   - other tasks: the outputs exist and aren't empty.
 
   Runs that fail are left out of the tables, fits and projections, and are
-  listed in the report.
+  listed in the report. Each run has a time budget for all its executions
+  (`cluster.timeout_s`, 5 h, under the 6 h task limit); a run that exceeds it
+  is recorded as a timeout ("longer than 5 h"), a result that isn't re-run.
 
 ## Beam models and substations
 

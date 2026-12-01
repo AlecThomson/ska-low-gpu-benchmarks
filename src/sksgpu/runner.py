@@ -334,7 +334,7 @@ class RunContext:
     warmup: int = 1
     dry_run: bool = False
     extra: dict = field(default_factory=dict)  # placeholder values (skymodel dir, beam data, ...)
-    timeout_s: float | None = None  # per-run timeout (default: cluster.timeout_s)
+    timeout_s: float | None = None  # time budget per run, all executions (default: cluster.timeout_s)
 
 
 def done_run_ids(results_file: Path, repeats: int, stamps: dict[str, str | None] | None = None) -> set[str]:
@@ -354,8 +354,11 @@ def done_run_ids(results_file: Path, repeats: int, stamps: dict[str, str | None]
                 rid = r.get("run_id")
                 if rid in stamps and r.get("dataset_stamp") != stamps[rid]:
                     continue
-                # Invalid results (wrong answer) are run again, like failures.
-                if r.get("status") == "ok" and not r.get("warmup") and r.get("valid") is not False:
+                # Invalid results (wrong answer) are run again, like failures. A timeout
+                # is final: the run takes longer than its budget, and would again.
+                if r.get("status") == "timeout":
+                    counts[rid] = repeats
+                elif r.get("status") == "ok" and not r.get("warmup") and r.get("valid") is not False:
                     counts[rid] = counts.get(rid, 0) + 1
     return {k for k, v in counts.items() if v >= repeats}
 
@@ -484,7 +487,10 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
     env = {**os.environ, **thread_env(threads), **{k: str(v).format_map(values) for k, v in spec.env.items()}}
     vendor = cfg.tools.get("gpu_vendor", "nvidia")
     host = host_info(vendor)
-    timeout = float(ctx.timeout_s or cluster.get("timeout_s", 21600))
+    # One budget for the whole run (warm-up + repeats), so a run that can't finish is
+    # recorded as a timeout before Slurm's time limit kills the task unrecorded.
+    budget = float(ctx.timeout_s or cluster.get("timeout_s", 18000))
+    deadline = time.monotonic() + budget
     limit = memory_limit_bytes()
     mem_limit = int(limit * float(cluster.get("mem_fraction", 0.9))) if limit else None
     records = []
@@ -504,6 +510,7 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
             spec.label(),
         )
         peak = None
+        timeout = max(0.1, deadline - time.monotonic())  # what is left of the budget
         with GpuSampler(vendor) as sampler, open(log_file, "w") as lf:
             try:
                 code, peak = run_guarded(
@@ -521,7 +528,7 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
                 what = (
                     f"used more than {mem_limit / 2**30:.1f} GiB (runner.mem_fraction of the job's memory)"
                     if code == "oom"
-                    else f"ran longer than {timeout:.0f} s"
+                    else f"ran past its time budget ({budget:.0f} s for all its executions)"
                 )
                 lf.write(f"\n[sksgpu] killed: the run {what}\n")
         wall = time.perf_counter() - t0
@@ -539,7 +546,8 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
             **(meta or {}),
             "repeat": i - ctx.warmup,
             "warmup": is_warmup,
-            "status": "ok" if code == 0 else "failed",
+            # A timeout is a result (the run takes longer than the budget), not a failure.
+            "status": "ok" if code == 0 else ("timeout" if code == "timeout" else "failed"),
             "exit_code": code,
             "wall_s": wall,
             "peak_rss_gb": round(peak / 2**30, 2) if peak else None,

@@ -211,8 +211,10 @@ def test_submit_all_dry_run(cfg, tmp_path, monkeypatch, capsys):
         assert "#SBATCH --dependency=afterok:<sim job id>" in arr
         from sksgpu.planner import build_plan
 
-        n = len(build_plan(cfg, "S", device=dev).specs)
-        assert f"#SBATCH --array=0-{n - 1}" in arr and f"/{n} --repeats 1 --warmup 0" in arr
+        ids = [s.run_id for s in build_plan(cfg, "S", device=dev).specs]
+        # One task per run not done yet (none are), each picking its run id.
+        assert f"#SBATCH --array=0-{len(ids) - 1}" in arr and f"ids=({' '.join(ids)})" in arr
+        assert '--run-id "${ids[$SLURM_ARRAY_TASK_ID]}" --repeats 1 --warmup 0' in arr
     cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
     assert "--partition" not in cpu  # CPU runs go to the CPU partition (the cluster default here)
     summary = (jobs / "sksgpu-smoke-summary.sbatch").read_text()
@@ -312,3 +314,44 @@ def test_site_directory(tmp_path, monkeypatch, cfg):
     assert "unset SKSGPU_SITE" in setup
     for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_TEST_SITE_VAR"):
         os.environ.pop(k, None)
+
+
+def test_submit_arrays_lists_only_runs_not_done(cfg, tmp_path, monkeypatch):
+    from sksgpu import cli
+    from sksgpu.planner import build_plan
+
+    env = tmp_path / "t.env"
+    env.write_text(f"SKSGPU_SLURM_ACCOUNT=abc\nSKSGPU_DATA={tmp_path}/data\n")
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_DATA", "SKSGPU_SLURM_QOS_SMALL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(cli, "dataset_stamps", lambda c, s: {})
+    gpu = [s.run_id for s in build_plan(cfg, "S", device="gpu").specs]
+    res = tmp_path / "data" / "sksgpu" / "results" / "S"
+    res.mkdir(parents=True)
+    recs = [
+        *[{"run_id": gpu[0], "status": "ok", "valid": True}] * 3,  # done: 3 good repeats
+        {"run_id": gpu[1], "status": "timeout"},  # done: a timeout is a result
+        {"run_id": gpu[2], "status": "ok", "valid": False},  # invalid: run again
+        {"run_id": gpu[3], "status": "failed"},  # failed: run again
+    ]
+    (res / "results-gpu-x.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    assert cli.main(["--env-file", str(env), "submit", "--tier", "S", "--device", "gpu", "--dry-run"]) == 0
+    arr = (res / "jobs" / "sksgpu-S-gpu.sbatch").read_text()
+    left = gpu[2:]
+    assert f"ids=({' '.join(left)})" in arr and f"#SBATCH --array=0-{len(left) - 1}" in arr
+
+
+def test_run_id_runs_only_that_run(cfg, env_dirs, tmp_path, monkeypatch, capsys):
+    from sksgpu import cli
+    from sksgpu.config import ConfigError
+    from sksgpu.planner import build_plan
+
+    monkeypatch.setattr(cli, "results_dir", lambda c, t: tmp_path)
+    monkeypatch.setattr(cli, "dataset_stamps", lambda c, s: {})
+    cfg = Config.load()  # with the storage variables set
+    rid = build_plan(cfg, "S", device="cpu").specs[0].run_id
+    cli.run_plan(cfg, "S", device="cpu", dry_run=True, run_ids=[rid])
+    out = capsys.readouterr().out
+    assert out.count("[dry-run]") == 1 and rid in out
+    with pytest.raises(ConfigError, match="not runs of tier S"):
+        cli.run_plan(cfg, "S", device="cpu", dry_run=True, run_ids=["nope"])

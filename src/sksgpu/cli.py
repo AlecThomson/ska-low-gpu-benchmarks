@@ -535,7 +535,15 @@ def dataset_stamps(cfg: Config, specs) -> dict[str, str | None]:
 
 
 def run_plan(
-    cfg: Config, tier: str, tasks=None, device=None, shard_text=None, repeats=None, warmup=None, dry_run=False
+    cfg: Config,
+    tier: str,
+    tasks=None,
+    device=None,
+    shard_text=None,
+    repeats=None,
+    warmup=None,
+    dry_run=False,
+    run_ids=None,
 ) -> list[dict]:
     from .planner import build_plan
     from .runner import RunContext, done_run_ids, execute, group_by_dataset, shard
@@ -549,6 +557,14 @@ def run_plan(
     rdir = results_dir(cfg, tier)
     rdir.mkdir(parents=True, exist_ok=True)
     tag = f"{device or 'all'}-{idx}of{count}"
+    if run_ids:
+        known = {s.run_id for s in plan.specs}
+        unknown = [r for r in run_ids if r not in known]
+        if unknown:
+            raise ConfigError(f"not runs of tier {tier} ({device or 'all'}): {', '.join(unknown)}")
+        plan.specs = [s for s in plan.specs if s.run_id in set(run_ids)]
+        idx, count = 0, 1
+        tag = f"{device or 'all'}-" + "-".join(run_ids)[:60]
     fast = cfg.storage.get("fast", "")
     work = Path(fast) / "runs" if fast and not unexpanded_vars(fast) else None
     ctx = RunContext(
@@ -592,9 +608,17 @@ def run_plan(
 
 def cmd_run(cfg: Config, args) -> int:
     recs = run_plan(
-        cfg, args.tier, args.task, args.device, args.shard, args.repeats, args.warmup, args.dry_run
+        cfg,
+        args.tier,
+        args.task,
+        args.device,
+        args.shard,
+        args.repeats,
+        args.warmup,
+        args.dry_run,
+        args.run_id,
     )
-    failed = [r for r in recs if r["status"] != "ok"]
+    failed = [r for r in recs if r["status"] == "failed"]  # a timeout is a result
     print(f"{len(recs)} records, {len(failed)} failed")
     return 1 if failed else 0
 
@@ -628,6 +652,7 @@ def cmd_submit(cfg: Config, args) -> int:
     steps = ["sim", "arrays"] if args.step == "all" else [args.step]
     dependency = f"afterok:{args.after}" if args.after else None
     submitted: list[dict] = []
+    resim: list[str] = []  # datasets this submission simulates (again)
     small_time = cfg.cluster.get("time_small") if tier == "S" else None
 
     def send(job, script_name: str) -> str | None:
@@ -650,25 +675,23 @@ def cmd_submit(cfg: Config, args) -> int:
             sim_id = send(job, "sksgpu-sim-S.sbatch")
             after_sim = f"afterok:{sim_id or '<sim job id>'}"
             array_ids = []
+            resim = datasets_to_simulate(cfg, "S")
             for dev in devices:
+                ids = runs_to_do(cfg, "S", dev, args.task, resim=resim, repeats=1)
+                if not ids:
+                    print(f"S {dev}: every run is done")
+                    continue
                 job = slurm.array_job(
-                    cfg,
-                    "S",
-                    dev,
-                    jobs_dir,
-                    tasks=args.task,
-                    sksgpu=exe,
-                    repeats=1,
-                    warmup=0,
-                    shards=n_runs(cfg, "S", dev, args.task),
+                    cfg, "S", dev, jobs_dir, tasks=args.task, sksgpu=exe, repeats=1, warmup=0, run_ids=ids
                 )
                 job.dependency = after_sim
                 array_ids.append(send(job, f"sksgpu-S-{dev}.sbatch") or f"<{dev} array id>")
             job = slurm.single_job(cfg, "summary", "cpu", f"{exe} smoke --summary", jobs_dir, tier="S")
-            job.dependency = "afterany:" + ":".join(array_ids)
+            job.dependency = "afterany:" + ":".join(array_ids) if array_ids else after_sim
             send(job, "sksgpu-smoke-summary.sbatch")
             print(f"the pass/fail table: {results_dir(cfg, 'S') / 'smoke.md'} (and the summary job's log)")
         elif step == "sim":
+            resim = datasets_to_simulate(cfg, tier)
             # One small CPU job builds the telescope and sky models (quick, idempotent);
             # then each dataset still to simulate gets its own GPU array task, the
             # costliest first, so they run side by side.
@@ -677,7 +700,7 @@ def cmd_submit(cfg: Config, args) -> int:
             job.dependency = dependency
             prep_id = send(job, f"sksgpu-prep-{tier}.sbatch")
             dependency = f"afterok:{prep_id or '<prep job id>'}"
-            todo = datasets_to_simulate(cfg, tier)
+            todo = resim
             if todo:
                 names = " ".join(shlex.quote(n) for n in todo)
                 pick = '"${names[$SLURM_ARRAY_TASK_ID]}"'
@@ -692,17 +715,14 @@ def cmd_submit(cfg: Config, args) -> int:
                 print("every dataset is simulated already")
         elif step == "arrays":
             for dev in devices:
-                job = slurm.array_job(
-                    cfg,
-                    tier,
-                    dev,
-                    jobs_dir,
-                    tasks=args.task,
-                    sksgpu=exe,
-                    shards=n_runs(cfg, tier, dev, args.task),
-                )
+                ids = runs_to_do(cfg, tier, dev, args.task, resim=resim)
+                if not ids:
+                    print(f"{tier} {dev}: every run is done")
+                    continue
+                job = slurm.array_job(cfg, tier, dev, jobs_dir, tasks=args.task, sksgpu=exe, run_ids=ids)
                 job.dependency = dependency
                 send(job, f"sksgpu-{tier}-{dev}.sbatch")
+                print(f"{tier} {dev}: {len(ids)} runs, one task each")
     if not args.dry_run:
         from .monitor import record_submission
 
@@ -712,11 +732,17 @@ def cmd_submit(cfg: Config, args) -> int:
     return 0
 
 
-def n_runs(cfg: Config, tier: str, device: str, tasks=None) -> int:
-    """Runs in a device's plan: the size of its job array (one task per run)."""
+def runs_to_do(cfg: Config, tier: str, device: str, tasks=None, resim=(), repeats=None) -> list[str]:
+    """Run ids of a device's plan not done yet (one array task each): no result with
+    ``repeats`` good repeats on the current data, and not timed out. Runs on datasets
+    about to be simulated again (``resim``) count as not done."""
     from .planner import build_plan
+    from .runner import done_run_ids
 
-    return max(1, len(build_plan(cfg, tier, tasks=tasks, device=device).specs))
+    specs = build_plan(cfg, tier, tasks=tasks, device=device).specs
+    reps = int(cfg.sizes.get("repeats", 3) if repeats is None else repeats)
+    done = done_run_ids(results_dir(cfg, tier) / "results.jsonl", reps, dataset_stamps(cfg, specs))
+    return [s.run_id for s in specs if s.run_id not in done or s.dataset in set(resim)]
 
 
 def git_commit() -> str | None:
@@ -956,8 +982,8 @@ def status_text(
         out.append("\nnow running:")
         out += task_lines
     counts = tally(specs, latest, rerun=active)
-    cols = ["valid", "ran", "invalid", "failed", "re-run", "to run"] if active else [
-        "valid", "ran", "invalid", "failed", "to run"]  # fmt: skip
+    cols = ["valid", "ran", "timeout", "invalid", "failed", "re-run", "to run"] if active else [
+        "valid", "ran", "timeout", "invalid", "failed", "to run"]  # fmt: skip
     out.append(f"\nruns ({len(specs)} planned):")
     out.append(f"  {'task':16s} {'dev':4s} " + " ".join(f"{c:>7s}" for c in cols))
     for (task, dev), c in sorted(counts.items()):
@@ -1033,11 +1059,11 @@ def cmd_logs(cfg: Config, args) -> int:
             print(f"no current result for: {', '.join(missing)}")
     else:
         recs = sorted(
-            (r for r in latest.values() if verdict(r) in ("failed", "invalid")),
+            (r for r in latest.values() if verdict(r) in ("failed", "invalid", "timeout")),
             key=lambda r: (r["task"], r["tool"], r["device"]),
         )
     if not recs:
-        print("no failed or invalid runs")
+        print("no failed, invalid or timed-out runs")
     for r in recs:
         print(failure_text(r, args.lines) + "\n")
     return 0
@@ -1190,7 +1216,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = tiered("run", cmd_run, "execute runs here (inside a job or salloc)")
     sp.add_argument("--task", action="append")
     sp.add_argument("--device", choices=["cpu", "gpu", "all"])
-    sp.add_argument("--shard", help="i/N: run dataset groups i, i+N, ...")
+    sp.add_argument("--shard", help="i/N: runs i, i+N, ... of the plan")
+    sp.add_argument("--run-id", action="append", help="only this run (repeatable)")
     sp.add_argument("--repeats", type=int)
     sp.add_argument("--warmup", type=int)
     sp.add_argument("--dry-run", action="store_true")
