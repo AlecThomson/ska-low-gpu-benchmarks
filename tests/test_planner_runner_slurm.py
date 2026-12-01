@@ -54,6 +54,8 @@ def test_plan_smoke_tier(cfg, env_dirs):
     assert beams == {"none", "analytic", "eep-grid", "eep-sph"}
     groups = group_by_dataset(plan.specs)
     assert groups[-1][0] is None  # dataset-free runs (OSKAR predict, beam) last
+    # OSKAR only simulates the datasets; it isn't a predict tool.
+    assert not [sp for sp in plan.specs if sp.tool == "oskar"]
     # GainCal: a second DP3 comparator, CPU only, writing an h5parm.
     gc = [sp for sp in plan.specs if sp.tool == "dp3-gaincal"]
     assert gc and {sp.device for sp in gc} == {"cpu"}

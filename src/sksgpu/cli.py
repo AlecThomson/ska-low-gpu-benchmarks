@@ -859,10 +859,16 @@ def cmd_collect(cfg: Config, args) -> int:
 
 def cmd_report(cfg: Config, args) -> int:
     from .analysis.report import write_report
+    from .planner import build_plan
 
     src = Path(args.results) if args.results else results_dir(cfg, args.tier)
     out = write_report(
-        cfg, args.tier, src, Path(args.output) if args.output else REPO / "results" / args.tier
+        cfg,
+        args.tier,
+        src,
+        Path(args.output) if args.output else REPO / "results" / args.tier,
+        include_invalid=args.include_invalid,
+        planned={s.run_id for s in build_plan(cfg, args.tier).specs},  # as `status` counts them
     )
     print(f"report written: {out}")
     return 0

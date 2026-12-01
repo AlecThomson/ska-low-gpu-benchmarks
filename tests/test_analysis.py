@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pandas as pd
 
 from sksgpu.analysis.aggregate import (
     expand_beam_records,
@@ -163,6 +164,12 @@ def test_write_report(tmp_path, cfg, env_dirs, monkeypatch):
     assert "Runtime [s] vs n_src" in text
     assert (tmp_path / "out" / "points.csv").exists()
     assert len(load_records(res)) == len(_records())
+    # Only the planned runs: the rest are left out and counted.
+    keep = {_records()[0]["run_id"]}
+    out = write_report(cfg2, "T", res, tmp_path / "out2", planned=keep)
+    pts = pd.read_csv(tmp_path / "out2" / "runs.csv")
+    assert set(pts["run_id"]) == keep
+    assert "no longer in tier T's plan" in out.read_text()
 
 
 def test_versions_section_lists_what_was_built():

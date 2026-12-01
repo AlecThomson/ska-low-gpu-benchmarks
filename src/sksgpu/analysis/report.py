@@ -285,9 +285,23 @@ def headline_section(speed: pd.DataFrame, best: pd.DataFrame, low: float = LOW_B
     return "\n".join(lines) + "\n"
 
 
-def write_report(cfg, tier: str, results_dir: Path, out_dir: Path, include_invalid: bool = False) -> Path:
+def write_report(
+    cfg,
+    tier: str,
+    results_dir: Path,
+    out_dir: Path,
+    include_invalid: bool = False,
+    planned: set[str] | None = None,
+) -> Path:
+    """The report on a tier's results. With ``planned`` (run ids of the tier's current
+    plan), records of runs no longer planned (e.g. dropped tools) are left out."""
     out_dir.mkdir(parents=True, exist_ok=True)
     records = load_records(results_dir)
+    n_unplanned = 0
+    if planned is not None:
+        kept = [r for r in records if r.get("run_id") in planned]
+        n_unplanned = len({r.get("run_id") for r in records} - planned)
+        records = kept
     runs = runs_frame(records)
     points = add_allocation(points_frame(runs, include_invalid=include_invalid))
     speed = speedup_table(points)
@@ -348,6 +362,11 @@ def write_report(cfg, tier: str, results_dir: Path, out_dir: Path, include_inval
         f"{len(points)} measured points from {len(runs)} repeats; {n_failed} failed repeats; "
         f"{n_invalid} runs failed a correctness gate (excluded from conclusions, listed below).\n"
     )
+    if n_unplanned:
+        md.append(
+            f"\nLeft out: results of {n_unplanned} runs no longer in tier {tier}'s plan "
+            "(e.g. tools dropped since they ran).\n"
+        )
     md.append(
         "\nEvery number is shown against the parameters that drive it (baselines, channels, timesteps, "
         "sky components, image size, beam model). Sweeps vary one axis at a time around the tier's "
