@@ -379,6 +379,45 @@ def _parse_gnu_time(stderr_tail: str) -> dict:
     return out
 
 
+SLURM_MARGIN_S = 600  # time kept back to write the record before Slurm's limit
+
+
+def parse_slurm_time(text: str) -> float | None:
+    """Seconds in a Slurm duration ("1-02:03:04", "02:03:04", "03:04"); None for
+    UNLIMITED, NOT_SET or anything else."""
+    text = text.strip()
+    days = 0
+    if "-" in text:
+        d, text = text.split("-", 1)
+        if not d.isdigit():
+            return None
+        days = int(d)
+    parts = text.split(":")
+    if not parts or not all(p.isdigit() for p in parts) or len(parts) > 3:
+        return None
+    secs = 0
+    for p in parts:
+        secs = secs * 60 + int(p)
+    if len(parts) == 1:
+        secs *= 60  # minutes
+    return days * 86400 + secs
+
+
+def slurm_time_left_s() -> float | None:
+    """Time this Slurm job (or array task) has left, or None outside Slurm."""
+    job = os.environ.get("SLURM_JOB_ID")
+    if not job or not shutil.which("squeue"):
+        return None
+    try:
+        out = subprocess.run(
+            ["squeue", "-h", "-j", job, "-o", "%L"], capture_output=True, text=True, timeout=20
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    lines = out.stdout.split()
+    return parse_slurm_time(lines[0]) if out.returncode == 0 and lines else None
+
+
 def memory_limit_bytes() -> int | None:
     """The job's memory limit: the smaller of Slurm's --mem and this process's cgroup limit."""
     limits = []
@@ -489,7 +528,10 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
     host = host_info(vendor)
     # One budget for the whole run (warm-up + repeats), so a run that can't finish is
     # recorded as a timeout before Slurm's time limit kills the task unrecorded.
-    budget = float(ctx.timeout_s or cluster.get("timeout_s", 18000))
+    budget = float(ctx.timeout_s or cluster.get("timeout_s", 82800))
+    left = slurm_time_left_s()
+    if left is not None:
+        budget = max(1.0, min(budget, left - SLURM_MARGIN_S))  # never past the task's limit
     deadline = time.monotonic() + budget
     limit = memory_limit_bytes()
     mem_limit = int(limit * float(cluster.get("mem_fraction", 0.9))) if limit else None

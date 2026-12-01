@@ -107,7 +107,9 @@ cluster:
   # short jobs let all its array tasks run at once (and fit short partitions).
   time_small: "00:45:00"
   modules: ${SKSGPU_MODULES:-}   # `module load`ed in every job (space-separated), e.g. apptainer
-  timeout_s: 18000            # time budget per run (warm-up + repeats), under the task's 6 h
+  # Time per run (warm-up + repeats); also capped at what the Slurm task has left,
+  # so a run too slow for it is recorded as a timeout, never killed unrecorded.
+  timeout_s: 82800            # 23 h, under the tasks' 24 h
   timeout_s_tiers: {S: 900}   # shorter per-run timeouts by tier (the smoke test)
   # A run whose processes together use more than this fraction of the job's
   # memory (Slurm --mem / the job's cgroup) is killed and recorded as
@@ -126,7 +128,7 @@ cluster:
     qos: ${SKSGPU_SLURM_QOS_CPU:-}
     cpus_per_task: 32         # threads for the run (recorded with every result)
     mem: 128G                 # hyperdrive holds every visibility in memory (>64G for 3.7e8)
-    time: "06:00:00"
+    time: "24:00:00"          # the h24/h24gpu partitions' limit
     exclusive: false
     extra_sbatch: []
   gpu:                        # GPU nodes
@@ -136,14 +138,14 @@ cluster:
     gres: "gpu:1"
     cpus_per_task: 32         # host cores, also the GPU tool's threads
     mem: 128G                 # hyperdrive holds every visibility in memory (>64G for 3.7e8)
-    time: "06:00:00"
+    time: "24:00:00"          # the h24/h24gpu partitions' limit
     exclusive: false          # exclusive would take (and bill) every GPU of the node
     extra_sbatch: []
   # Single jobs (smoke test, simulation, probes).
   jobs:
     smoke: {cpus_per_task: 16, mem: 32G, time: "01:00:00"}
     prep: {cpus_per_task: 8, mem: 32G, time: "01:00:00"}    # telescope and sky models, before the simulation
-    sim: {cpus_per_task: 16, mem: 64G, time: "08:00:00"}    # one dataset per GPU array task
+    sim: {cpus_per_task: 16, mem: 64G, time: "24:00:00"}    # one dataset per GPU array task
     probe: {cpus_per_task: 1, mem: 2G, time: "00:05:00"}
     summary: {cpus_per_task: 1, mem: 4G, time: "00:15:00"}   # the smoke test's pass/fail table
 

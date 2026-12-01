@@ -407,3 +407,28 @@ def test_gains_are_judged_only_in_tiers_that_ask(cfg, env_dirs):
 
     assert gates("S") == {True}  # noiseless, sky = model: judged
     assert gates("M") == {False}  # noise and a partial model: recorded, not judged
+
+
+def test_slurm_time_parsing():
+    from sksgpu.runner import parse_slurm_time
+
+    assert parse_slurm_time("1-02:03:04") == 86400 + 2 * 3600 + 3 * 60 + 4
+    assert parse_slurm_time("05:59:30") == 5 * 3600 + 59 * 60 + 30
+    assert parse_slurm_time("12:00") == 12 * 60
+    assert parse_slurm_time("45") == 45 * 60
+    assert parse_slurm_time("UNLIMITED") is None and parse_slurm_time("") is None
+
+
+def test_budget_never_passes_the_slurm_limit(tmp_path, cfg, monkeypatch):
+    import time as _time
+
+    from sksgpu import runner
+
+    # The Slurm task has 1 s left beyond the margin: the run gets 1 s, not 23 h.
+    monkeypatch.setattr(runner, "slurm_time_left_s", lambda: runner.SLURM_MARGIN_S + 1.0)
+    spec = RunSpec("unit", "python", "cpu", {"n": 3}, [sys.executable, "-c", "import time; time.sleep(60)"])
+    ctx = RunContext(cfg=cfg, results_file=tmp_path / "r.jsonl", log_dir=tmp_path / "logs",
+                     work_dir=tmp_path / "work", repeats=1, warmup=0)  # fmt: skip
+    t0 = _time.monotonic()
+    recs = execute(spec, ctx, {})
+    assert recs[-1]["status"] == "timeout" and _time.monotonic() - t0 < 30
