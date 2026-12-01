@@ -797,7 +797,7 @@ def cmd_collect(cfg: Config, args) -> int:
             (runs / f.parent.name).mkdir(parents=True, exist_ok=True)
             shutil.copy2(f, runs / f.parent.name / f.name)
             copied += 1
-    status, _ = status_text(cfg, args.tier)
+    status, _, _ = status_text(cfg, args.tier)
     (dst / "status.md").write_text("```\n" + status + "```\n")
     _, latest = current_results(cfg, args.tier)
     bad = [r for r in latest.values() if verdict(r) in ("failed", "invalid")]
@@ -843,17 +843,15 @@ def cpu_target_mismatch(cfg: Config) -> str | None:
     return None
 
 
-def current_results(cfg: Config, tier: str, with_records: bool = False):
-    """The tier's plan, and the newest result of each planned run on current data
-    (and every record of the tier, with ``with_records``)."""
+def current_results(cfg: Config, tier: str, specs=None):
+    """The tier's plan (or ``specs``, already planned), and the newest result of each
+    planned run on current data."""
     from .analysis.aggregate import load_records
     from .monitor import latest_results
     from .planner import build_plan
 
-    specs = build_plan(cfg, tier).specs
-    records = load_records(results_dir(cfg, tier))
-    latest = latest_results(specs, dataset_stamps(cfg, specs), records)
-    return (specs, latest, records) if with_records else (specs, latest)
+    specs = build_plan(cfg, tier).specs if specs is None else specs
+    return specs, latest_results(specs, dataset_stamps(cfg, specs), load_records(results_dir(cfg, tier)))
 
 
 def results_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
@@ -884,27 +882,45 @@ def results_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
 smoke_table = results_table  # the smoke test's table is the tier-S results table
 
 
-def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tuple[str, bool]:
-    """The `sksgpu status` screen, and whether any of the jobs is still pending or running."""
+def status_text(
+    cfg: Config,
+    tier: str,
+    job_ids: list[str] | None = None,
+    plans: dict | None = None,
+    interval: int | None = None,
+) -> tuple[str, bool, str | None]:
+    """The `sksgpu status` screen; whether any job may still be active; and Slurm's error,
+    if it didn't answer. Only what can be seen: job and array task states, each
+    benchmark task's runs done (from the plan and the results) and what it's on now
+    (from its log). ``plans`` caches the plans across refreshes of a watch."""
     from .monitor import (
         fmt_duration,
         job_summary,
         label,
         last_submission,
         now_running,
-        runs_left,
+        shard_progress,
         slurm_jobs,
         tally,
-        time_left_s,
+        task_states,
         verdict,
     )
+    from .planner import build_plan
+    from .runner import group_by_dataset, shard
 
+    plans = {} if plans is None else plans
     jobs_dir = results_dir(cfg, tier) / "jobs"
     sub = last_submission(jobs_dir) or {}
     jobs = [{"id": i, "name": "", "array": None} for i in job_ids] if job_ids else sub.get("jobs") or []
-    acct, reasons = slurm_jobs([str(j["id"]) for j in jobs])
-    out = [f"tier {tier}  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"]
-    active, workers, running_lines, sim_pending, running = False, 0, [], False, {}
+    acct, reasons, slurm_error = slurm_jobs([str(j["id"]) for j in jobs])
+    head = f"tier {tier}  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+    out = [head + (f"  (refreshing every {interval} s; Ctrl-C to stop)" if interval else "")]
+    if "all" not in plans:
+        plans["all"] = build_plan(cfg, tier).specs
+    specs, latest = current_results(cfg, tier, plans["all"])
+    active, task_lines = False, []
+    if slurm_error:
+        out.append(f"\nSlurm didn't answer: {slurm_error}")
     if jobs:
         when = f" (submitted {sub['time'][:16].replace('T', ' ')} UTC)" if sub and not job_ids else ""
         out.append(f"\nSlurm jobs{when}:")
@@ -914,25 +930,42 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
             name = j.get("name") or (rows[0]["name"] if rows else "")
             line, is_active = job_summary(rows, reasons, jid)
             active |= is_active
-            sim_pending |= is_active and any(k in f"{name}-" for k in ("-sim-", "-prep-"))
             out.append(f"  {jid:>10s}  {name:24s} {line}")
-            for r in rows:
-                if r["state"] == "RUNNING":
-                    # Benchmark array tasks are the workers (not the simulation's).
-                    workers += 1 if r["task"] and "-sim-" not in f"{name}-" else 0
-                    now = now_running(jobs_dir, jid, r["task"])
+            states = task_states(rows)
+            # A benchmark array (sksgpu-<tier>-<device>): each task runs one shard of the
+            # device's plan, picked as `run --shard i/N` does.
+            m = re.fullmatch(rf"sksgpu-{re.escape(tier)}-(cpu|gpu)", name)
+            n = int(j.get("array") or 0)
+            progress = []
+            if m and n:
+                if m.group(1) not in plans:
+                    plans[m.group(1)] = build_plan(cfg, tier, device=m.group(1)).specs
+                groups = group_by_dataset(plans[m.group(1)])
+                shards = [[s for _, runs in shard(groups, i, n) for s in runs] for i in range(n)]
+                progress = shard_progress(shards, latest)
+            for i in sorted(set(states) | set(range(len(progress)))):
+                state = states.get(i, "unknown")
+                bits = [f"  {name}_{i:<3d} {state.lower():10s}"]
+                if i < len(progress):
+                    p = progress[i]
+                    bits.append(
+                        f"{p['done']}/{p['planned']} runs done"
+                        + (f" ({p['bad']} failed or invalid)" if p["bad"] else "")
+                    )
+                if state == "RUNNING":
+                    now = now_running(jobs_dir, jid, str(i))
                     if now:
-                        running[now[2]] = now[1]
-                        running_lines.append(
-                            f"  {name}{'_' + r['task'] if r['task'] else ''}: {now[0]}"
-                            f"  ({fmt_duration(now[1])})"
-                        )
+                        bits.append(f"now {now[0]} ({fmt_duration(now[1])})")
+                task_lines.append("  ".join(bits))
+            if not states and not n and any(r["state"] == "RUNNING" for r in rows):
+                now = now_running(jobs_dir, jid, "")
+                if now:
+                    task_lines.append(f"  {name:14s} running    now {now[0]} ({fmt_duration(now[1])})")
     else:
         out.append("\nno submission recorded here (pass --jobs ID,ID to follow jobs by id)")
-    if running_lines:
-        out.append("\nnow running:")
-        out += running_lines
-    specs, latest, records = current_results(cfg, tier, with_records=True)
+    if task_lines:
+        out.append("\ntasks:")
+        out += task_lines
     counts = tally(specs, latest, rerun=active)
     cols = ["valid", "ran", "invalid", "failed", "re-run", "to run"] if active else [
         "valid", "ran", "invalid", "failed", "to run"]  # fmt: skip
@@ -959,42 +992,43 @@ def status_text(cfg: Config, tier: str, job_ids: list[str] | None = None) -> tup
                 first = f"amp err {v.get('amp_err_median')}, phase err {v.get('phase_err_median_deg')}"
                 first += f", data residual {resid}" if resid is not None else ""
             out.append(f"  {r['run_id']}  {label(r)}  exit={r.get('exit_code')}  {first}")
-    # Workers: the array tasks running, or, before any start, those submitted.
-    planned = sum(int(j.get("array") or 0) for j in jobs if "-sim-" not in f"{j.get('name')}-")
-    n_workers = workers or planned or 1
-    if active:
-        # The smoke test runs each run once; other tiers add warm-ups and repeats.
-        sizes = cfg.sizes
-        execs = 1 if tier == "S" else int(sizes.get("repeats", 3)) + int(sizes.get("warmup", 1))
-        est = time_left_s(specs, latest, n_workers, records, execs, running)
-        n_left = len(runs_left(specs, latest))
-        how = f"{workers} tasks running" if workers else f"{n_workers} tasks once they start"
-        after = ", after the simulation" if sim_pending else ""
-        if est is None:
-            out.append(f"\ntime left: no estimate yet for {n_left} runs (no run of some kinds has finished)")
-        else:
-            left, over = est
-            late = f"; {over} running past their estimate" if over else ""
-            out.append(
-                f"\nrough time left: {fmt_duration(left)} for {n_left} runs{after} "
-                f"({how}; from earlier runs of the same kind{late})"
-            )
-    return "\n".join(out) + "\n", active
+    return "\n".join(out) + "\n", active, slurm_error
 
 
 def cmd_status(cfg: Config, args) -> int:
-    """Where a tier's jobs and runs stand; --watch refreshes until the jobs are done."""
+    """Where a tier's jobs and runs stand. With --watch, refresh until every job is
+    known to be finished: through Slurm outages (shown, and not taken as finished) and
+    errors in a refresh (shown with the last good screen); Ctrl-C stops it."""
     ids = [i for i in (args.jobs or "").replace(" ", ",").split(",") if i] or None
-    while True:
-        text, active = status_text(cfg, args.tier, ids)
-        if args.watch:
-            print("\033[H\033[2J", end="")
-        print(text, flush=True)
-        if not args.watch or not active:
-            break
-        time.sleep(max(10, int(args.watch)))
-    with contextlib.suppress(OSError):
-        (results_dir(cfg, args.tier) / "status.md").write_text("```\n" + text + "```\n")
+    interval = max(10, int(args.watch)) if args.watch else None
+    plans: dict = {}
+    text, last_answer = "", None
+    try:
+        while True:
+            try:
+                text, active, slurm_error = status_text(cfg, args.tier, ids, plans, interval)
+                if not slurm_error:
+                    last_answer = datetime.now()
+                elif last_answer:
+                    text += f"(Slurm last answered at {last_answer.strftime('%H:%M:%S')})\n"
+                screen = text
+            except Exception as exc:  # noqa: BLE001 - a watch outlasts a bad refresh
+                if not interval:
+                    raise
+                active = True
+                when = datetime.now().strftime("%H:%M:%S")
+                screen = text + f"\nrefresh failed at {when}: {exc!r}; trying again in {interval} s\n"
+            if interval:
+                print("\033[H\033[2J", end="")
+            print(screen, flush=True)
+            if not interval or not active:
+                break
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        print("\nstopped watching")
+    if text:
+        with contextlib.suppress(OSError):
+            (results_dir(cfg, args.tier) / "status.md").write_text("```\n" + text + "```\n")
     return 0
 
 
@@ -1198,7 +1232,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = tiered("status", cmd_status, "where a tier's jobs and runs stand")
     sp.add_argument(
         "--watch", nargs="?", const=60, type=int, metavar="SECONDS",
-        help="refresh every SECONDS (default 60) until the jobs are done",
+        help="refresh every SECONDS (default 60, at least 10) until every job is finished",
     )  # fmt: skip
     sp.add_argument("--jobs", help="follow these job ids (comma-separated) instead of the last submission")
 
