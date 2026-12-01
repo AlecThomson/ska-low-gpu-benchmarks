@@ -118,9 +118,10 @@ timesteps follow from them.
   - other tasks: the outputs exist and aren't empty.
 
   Runs that fail are left out of the tables, fits and projections, and are
-  listed in the report. Each run has a time budget for all its executions
-  (`cluster.timeout_s`, 5 h, under the 6 h task limit); a run that exceeds it
-  is recorded as a timeout ("longer than 5 h"), a result that isn't re-run.
+  listed in the report. Each run has a time limit for all its executions
+  (`cluster.timeout_s`, 23 h, under the tasks' 24 h; never more than the
+  Slurm task has left, minus 10 minutes). A run that exceeds it is recorded
+  as a timeout (longer than the limit), a result that isn't re-run.
 
 ## Beam models and substations
 
