@@ -96,14 +96,13 @@ beam_cadence:
 #   sksgpu submit --tier M            the CPU and GPU benchmark job arrays
 #   sksgpu submit --step all          sim, then both arrays (they wait for the sim job)
 #
-# Each array task runs `sksgpu run --shard i/N --device cpu|gpu`. Runs are
+# Each array has one task per run: task i runs `sksgpu run --shard i/N --device
+# cpu|gpu` with N the number of runs, i.e. run i of the device's plan. Runs are
 # resumable: finished runs (by run id) are skipped. Whole-node allocations
 # aren't needed; each run records the node's load average.
 cluster:
   account: ${SKSGPU_SLURM_ACCOUNT}           # required (-A); `sacctmgr show assoc user=$USER`
   qos_small: ${SKSGPU_SLURM_QOS_SMALL:-}  # QOS for the smoke test, sim/arrays of tier S, probes (empty: default)
-  shards: 8                   # job-array size per device
-  shards_small: 4             # job-array size per device for the smoke test
   # Time limit of the smoke test's jobs: the QOS counts CPUs x time limit, so
   # short jobs let all its array tasks run at once (and fit short partitions).
   time_small: "00:45:00"

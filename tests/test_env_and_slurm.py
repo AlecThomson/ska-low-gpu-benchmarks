@@ -200,7 +200,7 @@ def test_submit_all_dry_run(cfg, tmp_path, monkeypatch, capsys):
     assert "names=(smoke_ch4_t4)" in sim and "#SBATCH --array=0-0" in sim
     cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
     assert "--partition" not in cpu and "--exclusive" not in cpu
-    # The smoke test: simulation, then CPU and GPU arrays (run once each, few shards), then the table.
+    # The smoke test: simulation, then CPU and GPU arrays (one task per run, each run once), then the table.
     for f in jobs.glob("*.sbatch"):
         f.unlink()
     assert main(["--env-file", str(env), "submit", "--step", "smoke", "--synthetic-sky", "--dry-run"]) == 0
@@ -209,7 +209,10 @@ def test_submit_all_dry_run(cfg, tmp_path, monkeypatch, capsys):
     for dev in ("cpu", "gpu"):
         arr = (jobs / f"sksgpu-S-{dev}.sbatch").read_text()
         assert "#SBATCH --dependency=afterok:<sim job id>" in arr
-        assert "#SBATCH --array=0-3" in arr and "/4 --repeats 1 --warmup 0" in arr
+        from sksgpu.planner import build_plan
+
+        n = len(build_plan(cfg, "S", device=dev).specs)
+        assert f"#SBATCH --array=0-{n - 1}" in arr and f"/{n} --repeats 1 --warmup 0" in arr
     cpu = (jobs / "sksgpu-S-cpu.sbatch").read_text()
     assert "--partition" not in cpu  # CPU runs go to the CPU partition (the cluster default here)
     summary = (jobs / "sksgpu-smoke-summary.sbatch").read_text()

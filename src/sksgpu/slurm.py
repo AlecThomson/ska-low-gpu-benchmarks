@@ -160,10 +160,11 @@ def array_job(
     warmup: int | None = None,
     shards: int | None = None,
 ) -> Job:
-    """A job array running a tier's runs for one device, split into shards.
-    ``repeats``/``warmup`` override sizes.yaml (the smoke test runs each once)."""
+    """A job array running a tier's runs for one device, in ``shards`` tasks (`submit`
+    gives one task per run). ``repeats``/``warmup`` override sizes.yaml (the smoke
+    test runs each once)."""
     sksgpu = sksgpu or sksgpu_command()
-    shards = int(shards or cfg.cluster.get("shards", 8))
+    shards = int(shards or 1)
     extra = "".join(f" --task {shlex.quote(t)}" for t in tasks or [])
     if repeats is not None:
         extra += f" --repeats {int(repeats)}"

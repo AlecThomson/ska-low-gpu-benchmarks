@@ -565,7 +565,7 @@ def run_plan(
     done = set() if dry_run else done_run_ids(ctx.results_file, reps, stamps)
     stager = Stager(cfg.storage, dry_run=dry_run)
     records = []
-    for dataset, specs in shard(group_by_dataset(plan.specs), idx, count):
+    for dataset, specs in group_by_dataset(shard(plan.specs, idx, count)):
         todo = [s for s in specs if s.run_id not in done]
         if not todo:
             continue
@@ -660,7 +660,7 @@ def cmd_submit(cfg: Config, args) -> int:
                     sksgpu=exe,
                     repeats=1,
                     warmup=0,
-                    shards=int(cfg.cluster.get("shards_small", 4)),
+                    shards=n_runs(cfg, "S", dev, args.task),
                 )
                 job.dependency = after_sim
                 array_ids.append(send(job, f"sksgpu-S-{dev}.sbatch") or f"<{dev} array id>")
@@ -692,7 +692,15 @@ def cmd_submit(cfg: Config, args) -> int:
                 print("every dataset is simulated already")
         elif step == "arrays":
             for dev in devices:
-                job = slurm.array_job(cfg, tier, dev, jobs_dir, tasks=args.task, sksgpu=exe)
+                job = slurm.array_job(
+                    cfg,
+                    tier,
+                    dev,
+                    jobs_dir,
+                    tasks=args.task,
+                    sksgpu=exe,
+                    shards=n_runs(cfg, tier, dev, args.task),
+                )
                 job.dependency = dependency
                 send(job, f"sksgpu-{tier}-{dev}.sbatch")
     if not args.dry_run:
@@ -702,6 +710,13 @@ def cmd_submit(cfg: Config, args) -> int:
     print(f"job scripts and logs: {jobs_dir}")
     print(f"follow it with: sksgpu status --tier {tier} --watch")
     return 0
+
+
+def n_runs(cfg: Config, tier: str, device: str, tasks=None) -> int:
+    """Runs in a device's plan: the size of its job array (one task per run)."""
+    from .planner import build_plan
+
+    return max(1, len(build_plan(cfg, tier, tasks=tasks, device=device).specs))
 
 
 def git_commit() -> str | None:
@@ -890,23 +905,20 @@ def status_text(
     interval: int | None = None,
 ) -> tuple[str, bool, str | None]:
     """The `sksgpu status` screen; whether any job may still be active; and Slurm's error,
-    if it didn't answer. Only what can be seen: job and array task states, each
-    benchmark task's runs done (from the plan and the results) and what it's on now
-    (from its log). ``plans`` caches the plans across refreshes of a watch."""
+    if it didn't answer. Only what can be seen: job and array task states, what each
+    running task is on (from its log), and the runs' results. ``plans`` caches the plan
+    across refreshes of a watch."""
     from .monitor import (
         fmt_duration,
         job_summary,
         label,
         last_submission,
         now_running,
-        shard_progress,
         slurm_jobs,
         tally,
-        task_states,
         verdict,
     )
     from .planner import build_plan
-    from .runner import group_by_dataset, shard
 
     plans = {} if plans is None else plans
     jobs_dir = results_dir(cfg, tier) / "jobs"
@@ -931,40 +943,17 @@ def status_text(
             line, is_active = job_summary(rows, reasons, jid)
             active |= is_active
             out.append(f"  {jid:>10s}  {name:24s} {line}")
-            states = task_states(rows)
-            # A benchmark array (sksgpu-<tier>-<device>): each task runs one shard of the
-            # device's plan, picked as `run --shard i/N` does.
-            m = re.fullmatch(rf"sksgpu-{re.escape(tier)}-(cpu|gpu)", name)
-            n = int(j.get("array") or 0)
-            progress = []
-            if m and n:
-                if m.group(1) not in plans:
-                    plans[m.group(1)] = build_plan(cfg, tier, device=m.group(1)).specs
-                groups = group_by_dataset(plans[m.group(1)])
-                shards = [[s for _, runs in shard(groups, i, n) for s in runs] for i in range(n)]
-                progress = shard_progress(shards, latest)
-            for i in sorted(set(states) | set(range(len(progress)))):
-                state = states.get(i, "unknown")
-                bits = [f"  {name}_{i:<3d} {state.lower():10s}"]
-                if i < len(progress):
-                    p = progress[i]
-                    bits.append(
-                        f"{p['done']}/{p['planned']} runs done"
-                        + (f" ({p['bad']} failed or invalid)" if p["bad"] else "")
-                    )
-                if state == "RUNNING":
-                    now = now_running(jobs_dir, jid, str(i))
+            # Array tasks (one per run) and single jobs: only what's running now.
+            for r in rows:
+                if r["state"] == "RUNNING":
+                    now = now_running(jobs_dir, jid, r["task"])
                     if now:
-                        bits.append(f"now {now[0]} ({fmt_duration(now[1])})")
-                task_lines.append("  ".join(bits))
-            if not states and not n and any(r["state"] == "RUNNING" for r in rows):
-                now = now_running(jobs_dir, jid, "")
-                if now:
-                    task_lines.append(f"  {name:14s} running    now {now[0]} ({fmt_duration(now[1])})")
+                        task = f"_{r['task']}" if r["task"] else ""
+                        task_lines.append(f"  {name}{task}: {now[0]} ({fmt_duration(now[1])})")
     else:
         out.append("\nno submission recorded here (pass --jobs ID,ID to follow jobs by id)")
     if task_lines:
-        out.append("\ntasks:")
+        out.append("\nnow running:")
         out += task_lines
     counts = tally(specs, latest, rerun=active)
     cols = ["valid", "ran", "invalid", "failed", "re-run", "to run"] if active else [
