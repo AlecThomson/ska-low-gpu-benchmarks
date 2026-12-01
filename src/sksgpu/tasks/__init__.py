@@ -60,16 +60,6 @@ def beam_data_placeholder(beam: str) -> str | None:
     return {"eep-grid": "{eep_grid_file}", "eep-sph": "{feko_dir}"}.get(beam)
 
 
-def hyperbeam_variants(cfg) -> list[str]:
-    """release, plus optimised once the Phase-0b builds exist (tools.yaml)."""
-    v = (cfg.tools.get("versions") or {}).get("hyperbeam_variant", "release")
-    return ["release", "optimised"] if v == "both" else [v]
-
-
-def hyperdrive_container(variant: str) -> str:
-    return "hyperdrive_opt" if variant == "optimised" else "hyperdrive"
-
-
 def devices(selected: str | None) -> list[str]:
     return ["cpu", "gpu"] if selected in (None, "all") else [selected]
 

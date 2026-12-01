@@ -255,3 +255,44 @@ def test_watch_keeps_going_until_every_job_is_finished(cfg, env_dirs, monkeypatc
     monkeypatch.setattr(monitor, "slurm_jobs", interrupted)
     assert cli.cmd_status(cfg, args) == 0
     assert "stopped watching" in capsys.readouterr().out
+
+
+@needs_array
+def test_status_follows_earlier_active_submissions(cfg, env_dirs, monkeypatch, tmp_path):
+    from sksgpu import cli
+
+    res = tmp_path / "results" / "S"
+    (res / "jobs").mkdir(parents=True)
+    monkeypatch.setattr(cli, "results_dir", lambda c, t: res)
+    monkeypatch.setattr(cli, "dataset_stamps", lambda c, s: {})
+    monitor.record_submission(res / "jobs", "all", [{"id": "100", "name": "sksgpu-S-cpu", "array": 2}])
+    monitor.record_submission(res / "jobs", "arrays", [{"id": "200", "name": "sksgpu-S-gpu", "array": 1}])
+    monitor.record_submission(res / "jobs", "smoke", [{"id": "50", "name": "sksgpu-S-old"}])  # purged
+    # (the newest submission is the last one; reorder so the GPU one is newest)
+    lines = (res / "jobs" / "submitted.jsonl").read_text().splitlines()
+    (res / "jobs" / "submitted.jsonl").write_text("\n".join([lines[2], lines[0], lines[1]]) + "\n")
+
+    def answer(acct, queue="", err=None):
+        monkeypatch.setattr(
+            monitor, "slurm_jobs", lambda ids: (monitor.parse_sacct(acct), monitor.parse_squeue(queue), err)
+        )
+
+    # The earlier CPU array is still pending: shown with the newest GPU one. Job 50 is gone
+    # from sacct (purged): not shown, and it doesn't keep anything active.
+    answer("100_[0-1]|sksgpu-S-cpu|PENDING|0|0:0\n200_0|sksgpu-S-gpu|RUNNING|00:01:00|0:0\n",
+           "100_[0-1]|PENDING|Priority\n200_0|RUNNING|None\n")  # fmt: skip
+    text, active, _ = cli.status_text(cfg, "S")
+    assert "100  sksgpu-S-cpu" in text and "2 pending (Priority)" in text and "200  sksgpu-S-gpu" in text
+    assert " 50 " not in text and active
+    # The earlier array has finished: no longer shown; the newest still is.
+    answer("100_0|sksgpu-S-cpu|COMPLETED|0|0:0\n200_0|sksgpu-S-gpu|RUNNING|00:01:00|0:0\n")
+    text, active, _ = cli.status_text(cfg, "S")
+    assert "sksgpu-S-cpu" not in text and "200  sksgpu-S-gpu" in text and active
+    # Slurm doesn't answer: earlier jobs are left out (no telling), the newest shown as unknown.
+    answer("", err="sacct didn't answer within 30 s")
+    text, active, err = cli.status_text(cfg, "S")
+    assert "sksgpu-S-cpu" not in text and err and active
+    # Everything finished (and 50 purged): nothing active, so a watch stops.
+    answer("100_0|sksgpu-S-cpu|COMPLETED|0|0:0\n200_0|sksgpu-S-gpu|COMPLETED|00:02:00|0:0\n")
+    text, active, _ = cli.status_text(cfg, "S")
+    assert not active

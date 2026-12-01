@@ -184,24 +184,31 @@ def points_frame(runs: pd.DataFrame, include_invalid: bool = False) -> pd.DataFr
     return pts
 
 
-def add_cost(points: pd.DataFrame, weights: dict | None = None) -> pd.DataFrame:
-    """Allocation cost per point, using the cluster's billing weights (per hour).
-
-    billing_units = cpus x w_cpu + gpus x w_gpu (what the job was allocated), and
-    cost_units = wall hours x billing_units.
-    """
+def add_allocation(points: pd.DataFrame) -> pd.DataFrame:
+    """What each point was allocated and used, with no price attached: ``cores`` and
+    ``gpus`` (from the job), and ``core_hours`` / ``gpu_hours`` (wall hours x each).
+    Readers apply their own price for a GPU-hour; see ``break_even_gpu_cores``."""
     if points.empty:
         return points
-    w = {"cpu": 1.0, "gpu": 6.0, **(weights or {})}
     pts = points.copy()
-    cpus = pd.to_numeric(pts.get("allocated_cpus", pts.get("threads")), errors="coerce")
-    gpus = pd.to_numeric(pts.get("allocated_gpus"), errors="coerce") if "allocated_gpus" in pts else None
-    if gpus is None:
-        gpus = (pts["device"] == "gpu").astype(float)
-    gpus = gpus.fillna((pts["device"] == "gpu").astype(float))
-    pts["billing_units"] = cpus * float(w["cpu"]) + gpus * float(w["gpu"])
-    pts["cost_units"] = pts["wall_s"] / 3600.0 * pts["billing_units"]
+    pts["cores"] = pd.to_numeric(pts.get("allocated_cpus", pts.get("threads")), errors="coerce")
+    gpus = pd.to_numeric(pts["allocated_gpus"], errors="coerce") if "allocated_gpus" in pts else None
+    default = (pts["device"] == "gpu").astype(float)
+    pts["gpus"] = default if gpus is None else gpus.fillna(default)
+    hours = pts["wall_s"] / 3600.0
+    pts["core_hours"] = hours * pts["cores"]
+    pts["gpu_hours"] = hours * pts["gpus"]
     return pts
+
+
+def break_even_gpu_cores(cpu_s, cpu_cores, gpu_s, gpu_cores, gpus):
+    """The price of one GPU, in cores, at which the GPU run costs the same as the CPU
+    run: cpu_s x cpu_cores = gpu_s x (gpu_cores + gpus x w). The GPU run is cheaper
+    for any GPU priced below it; negative means it never is (the CPU run is cheaper
+    even with free GPUs)."""
+    if not gpu_s or not gpus:
+        return None
+    return (cpu_s * cpu_cores - gpu_s * gpu_cores) / (gpu_s * gpus)
 
 
 def speedup_table(points: pd.DataFrame) -> pd.DataFrame:
@@ -232,12 +239,53 @@ def speedup_table(points: pd.DataFrame) -> pd.DataFrame:
                     "cpu_s": r["wall_s_cpu"],
                     "gpu_s": r["wall_s_gpu"],
                     "speedup": r["wall_s_cpu"] / r["wall_s_gpu"],
-                    # Same comparison in allocation units (cores and GPUs weighted by billing).
-                    "cost_speedup": (
-                        r["cost_units_cpu"] / r["cost_units_gpu"]
-                        if "cost_units_cpu" in r and r.get("cost_units_gpu")
-                        else None
+                    # What each run had: no price is applied here.
+                    "cpu_cores": r.get("cores_cpu"),
+                    "gpu_cores": r.get("cores_gpu"),
+                    "gpus": r.get("gpus_gpu"),
+                    "break_even_gpu_cores": break_even_gpu_cores(
+                        r["wall_s_cpu"],
+                        r.get("cores_cpu"),
+                        r["wall_s_gpu"],
+                        r.get("cores_gpu"),
+                        r.get("gpus_gpu"),
                     ),
                 }
             )
+    return pd.DataFrame(rows)
+
+
+# Parameters that make two points the same measurement, whatever the tool.
+PAIR_COLUMNS = ("dataset", "n_src", "beam", "image_size", "pixel_scale_arcsec", "epsilon", "n_dir")
+
+
+def best_speedup_table(points: pd.DataFrame) -> pd.DataFrame:
+    """Fastest CPU tool vs fastest GPU tool, per task at identical parameters (any tools:
+    e.g. GPU hyperdrive vs CPU DP3), with the speedup and the break-even GPU price."""
+    if points.empty:
+        return pd.DataFrame()
+    cols = [c for c in PAIR_COLUMNS if c in points]
+    rows = []
+    for keys, grp in points.groupby(["task", *cols], dropna=False):
+        cpu, gpu = grp[grp["device"] == "cpu"], grp[grp["device"] == "gpu"]
+        if cpu.empty or gpu.empty:
+            continue
+        c, g = cpu.loc[cpu["wall_s"].idxmin()], gpu.loc[gpu["wall_s"].idxmin()]
+        rows.append(
+            {
+                "task": keys[0],
+                **dict(zip(cols, keys[1:], strict=True)),
+                "cpu_tool": c["tool"],
+                "cpu_s": c["wall_s"],
+                "gpu_tool": g["tool"],
+                "gpu_s": g["wall_s"],
+                "speedup": c["wall_s"] / g["wall_s"],
+                "cpu_cores": c.get("cores"),
+                "gpu_cores": g.get("cores"),
+                "gpus": g.get("gpus"),
+                "break_even_gpu_cores": break_even_gpu_cores(
+                    c["wall_s"], c.get("cores"), g["wall_s"], g.get("cores"), g.get("gpus")
+                ),
+            }
+        )
     return pd.DataFrame(rows)

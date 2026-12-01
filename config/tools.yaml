@@ -31,9 +31,6 @@ containers:
   hyperdrive:
     cpu: ${SKSGPU_SIF}/hyperdrive-cpu.sif
     gpu: ${SKSGPU_SIF}/hyperdrive-gpu.sif
-  hyperdrive_opt:             # Phase 0b optimised beams (ska-beam-perf branch)
-    cpu: ${SKSGPU_SIF}/hyperdrive-opt-cpu.sif
-    gpu: ${SKSGPU_SIF}/hyperdrive-opt-gpu.sif
   python:                     # hyperbeam wheel + ska_benchmark.py, everybeam, ducc0, ska-sdp-func, cupy
     cpu: ${SKSGPU_SIF}/python-cpu.sif
     gpu: ${SKSGPU_SIF}/python-gpu.sif
@@ -59,7 +56,6 @@ versions:
   hyperbeam:
     repo: https://github.com/AlecThomson/mwa_hyperbeam
     ref: 11368b9cce2b6df92795d5e95695b846492561ff   # the ska-port commit hyperdrive's Cargo.lock pins
-  hyperbeam_variant: release  # release | optimised | both (optimised: the ska-port-perf / ska-beam-perf branches)
   ska_sdp_func: "78f421b6f2d5b441e01fc9d347727737e5f73ec6"   # main, 2026-11-29
   ducc0: "0.42.0"
   python_casacore: "3.8.1"
@@ -119,8 +115,6 @@ cluster:
   # when `sksgpu probe` found the compute nodes can't see this clone (e.g. it's
   # in a $HOME they don't mount); `always` / `never` force it.
   mirror_code: auto
-  # Cost basis for the cost-normalised speedup (TRESBillingWeights, per hour).
-  billing_weights: {cpu: 1.0, gpu: 6.0}
   # Equal cores: CPU and GPU runs get the same cores; the GPU run adds one GPU.
   cpu:                        # CPU nodes
     name: null                # optional Slurm ClusterName check

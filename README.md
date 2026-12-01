@@ -197,8 +197,10 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    ```
 
 CPU and GPU runs get the same number of cores (32); GPU runs also get one GPU.
-The report gives each speedup in wall time and in cost, using the billing
-weights in `cluster.billing_weights` (default: a GPU-hour costs 6 CPU-hours).
+The report gives each speedup in wall time and the allocations (cores, GPUs,
+core-hours, GPU-hours), with no price for a GPU. For each CPU/GPU pair it gives
+the break-even GPU price in cores: below it, the GPU run is the cheaper one, so
+readers can apply their own price.
 
 ## Layout
 
