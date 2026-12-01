@@ -117,7 +117,9 @@ tiers:
         n_src: [1000, 10000, 30000]
       imaging:
         array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
-        image_size: [4096, 8192, 16384]
+        # Past 16k: a full station's field (to the first null, at 2") is ~15k
+        # pixels, substations' wider fields ~25-40k; where IDG should pay off.
+        image_size: [4096, 8192, 16384, 24576, 32768]
 
 # Repeats per measured point (after one untimed warm-up).
 repeats: 3
