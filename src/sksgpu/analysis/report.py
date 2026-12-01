@@ -4,7 +4,8 @@ Output (in the given directory):
     summary.md      the report
     runs.csv        every measured repeat
     points.csv      median per run (with work and throughput)
-    speedups.csv    CPU vs GPU at identical parameters
+    speedups.csv    CPU vs GPU at identical parameters, same tool
+    best_speedups.csv  fastest CPU tool vs fastest GPU tool, same parameters
     axis_fits.csv   power-law slopes along each sweep axis
     work_models.csv fitted T = t0 + sum c_k W_k per tool/device
     projection.csv  pipeline scenarios (and AA*/AA4 extrapolation)
@@ -14,6 +15,7 @@ Output (in the given directory):
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -21,7 +23,8 @@ import pandas as pd
 from .aggregate import (
     AXIS_COLUMNS,
     WORK_UNITS,
-    add_cost,
+    add_allocation,
+    best_speedup_table,
     load_records,
     points_frame,
     runs_frame,
@@ -124,6 +127,74 @@ def scenario_params(cfg, params: dict) -> dict:
     return p
 
 
+# Where each tool's source comes from (as in docker-bake.hcl), for the versions table.
+SOURCES = {
+    "casacore": "https://github.com/casacore/casacore",
+    "everybeam": "https://git.astron.nl/RD/EveryBeam",
+    "oskar": "https://github.com/OxfordSKA/OSKAR",
+    "aoflagger": "https://gitlab.com/aroffringa/aoflagger",
+    "idg": "https://git.astron.nl/RD/idg",
+    "dp3": "https://git.astron.nl/RD/DP3",
+    "wsclean": "https://gitlab.com/aroffringa/wsclean",
+    "hyperdrive": "https://github.com/AlecThomson/mwa_hyperdrive",
+    "hyperbeam": "https://github.com/AlecThomson/mwa_hyperbeam",
+    "sdp_func": "https://gitlab.com/ska-telescope/sdp/ska-sdp-func",
+    "ducc0": "https://pypi.org/project/ducc0/",
+    "python_casacore": "https://pypi.org/project/python-casacore/",
+    "numpy": "https://pypi.org/project/numpy/",
+    "cupy": "https://pypi.org/project/cupy-cuda12x/",
+}
+
+
+def _kind(ref: str) -> str:
+    return "commit" if re.fullmatch(r"[0-9a-f]{7,40}", ref or "") else "tag/release"
+
+
+def versions_section(records: list[dict]) -> str:
+    """Exactly what was tested: each tool's source ref as built into the images the
+    runs used (their /opt/sksgpu-build.json), the images (target, the commit of this
+    repository they were built from), and the benchmark code's commits."""
+    images: dict[tuple, dict] = {}
+    for r in records:
+        b = r.get("build") or {}
+        if b.get("image"):
+            images[(b["image"], b.get("target", ""))] = b
+    lines = ["\n## Versions tested\n"]
+    if not images:
+        return "\n".join(lines + ["", "No image build records in these results.", ""])
+    tools: dict[str, dict] = {}
+    for (image, target), b in sorted(images.items()):
+        for tool, ref in (b.get("refs") or {}).items():
+            t = tools.setdefault(tool, {"refs": set(), "images": set()})
+            t["refs"].add(str(ref))
+            t["images"].add(f"{image}-{target}")
+    lines += [
+        "",
+        "Each tool at the source ref built into the images the runs used.",
+        "",
+        "| Tool | Version | Kind | Source | Images |",
+        "|---|---|---|---|---|",
+    ]
+    for tool in sorted(tools):
+        refs = sorted(tools[tool]["refs"])
+        lines.append(
+            f"| {tool} | {', '.join(f'`{x}`' for x in refs)} | {', '.join(sorted({_kind(x) for x in refs}))} "
+            f"| {SOURCES.get(tool, '')} | {', '.join(sorted(tools[tool]['images']))} |"
+        )
+    lines += [
+        "",
+        "| Image | Target | Built from (this repository) | CPU flags | CUDA arch |",
+        "|---|---|---|---|---|",
+    ]
+    for (image, target), b in sorted(images.items()):
+        rev, flags, arch = b.get("revision", ""), b.get("cflags", ""), b.get("cuda_arch", "")
+        lines.append(f"| {image} | {target} | `{rev}` | {flags} | {arch} |")
+    code = sorted({str(r["code_commit"]) for r in records if r.get("code_commit")})
+    if code:
+        lines += ["", f"Benchmark code: {', '.join(f'`{c}`' for c in code)}."]
+    return "\n".join(lines) + "\n"
+
+
 def environment_section(runs: pd.DataFrame, records: list[dict]) -> str:
     lines = ["\n## Environment\n"]
     for dev in ("cpu", "gpu"):
@@ -137,17 +208,80 @@ def environment_section(runs: pd.DataFrame, records: list[dict]) -> str:
             f"- **{dev.upper()} runs**: CPU {', '.join(cpus) or '?'}; "
             f"GPU {', '.join(gpus) or 'n/a'}; threads {', '.join(thr)}"
         )
-    builds = {}
-    for r in records:
-        b = r.get("build") or {}
-        if b.get("sif"):
-            builds[b["sif"]] = b
-    for sif, b in sorted(builds.items()):
-        flags = {k: b[k] for k in ("image", "march", "cuda_arch", "refs") if k in b}
-        lines.append(f"- image `{Path(sif).name}`: {flags}")
-    versions = next((r.get("versions") for r in records if r.get("versions")), None)
-    if versions:
-        lines.append(f"- configured versions: `{versions}`")
+    return "\n".join(lines) + "\n"
+
+
+LOW_BREAK_EVEN = 32.0  # flag pairs where one GPU is worth fewer cores than this
+
+
+def _cores(df: pd.DataFrame) -> str:
+    """The cores each run had, as a number for the text (the median; "the same cores")."""
+    if df.empty or "gpu_cores" not in df or df["gpu_cores"].dropna().empty:
+        return "the same"
+    return f"{df['gpu_cores'].dropna().median():g}"
+
+
+def plain_break_even(df: pd.DataFrame) -> str:
+    """The break-even GPU price in words, next to the formula."""
+    n = _cores(df)
+    return (
+        f"In words: for a task, one GPU (alongside the same {n} cores) does the work of "
+        f"{n} x `speedup` cores. Take away the {n} cores it still uses, and the GPU itself is "
+        "worth *w\\** = `break_even_gpu_cores` cores. If a GPU-hour costs you less than *w\\** "
+        "core-hours, the GPU run is the cheaper way to get the answer; if more, the CPU run is. "
+        "Negative *w\\**: the CPU run is cheaper even with a free GPU.\n\n"
+    )
+
+
+def headline_section(speed: pd.DataFrame, best: pd.DataFrame, low: float = LOW_BREAK_EVEN) -> str:
+    """Medians per task from the two pair tables, and the pairs where the GPU is worth
+    fewer than ``low`` cores. Numbers from the tables only."""
+    lines = ["\n## Headline numbers\n"]
+    if speed.empty and best.empty:
+        return "\n".join([*lines, "", "No CPU/GPU pairs yet.", ""])
+    lines += [
+        "",
+        "Medians over the CPU/GPU pairs of each task: the same tool on both devices, and the "
+        "fastest tool on each device (*w\\** = break-even GPU price in cores, explained under "
+        '"CPU vs GPU" below).',
+        "",
+        "| Task | Same-tool pairs | Median speedup | Median *w\\** | Best-per-device pairs "
+        "| Median speedup | Median *w\\** |",
+        "|---|---|---|---|---|---|---|",
+    ]
+
+    def med(df, task, col):
+        sub = df[df["task"] == task][col].dropna() if not df.empty else pd.Series(dtype=float)
+        return (len(df[df["task"] == task]) if not df.empty else 0), (
+            f"{sub.median():.3g}" if not sub.empty else "-"
+        )
+
+    tasks = sorted(set(speed.get("task", pd.Series(dtype=str))) | set(best.get("task", pd.Series(dtype=str))))
+    for task in tasks:
+        n_s, sp_s = med(speed, task, "speedup")
+        _, w_s = med(speed, task, "break_even_gpu_cores")
+        n_b, sp_b = med(best, task, "speedup")
+        _, w_b = med(best, task, "break_even_gpu_cores")
+        lines.append(f"| {task} | {n_s} | {sp_s} | {w_s} | {n_b} | {sp_b} | {w_b} |")
+    flagged = []
+    if not speed.empty:
+        for (task, tool), g in speed[speed["break_even_gpu_cores"] < low].groupby(["task", "tool"]):
+            flagged.append((task, f"{tool} (same tool)", g))
+    if not best.empty:
+        low_best = best[best["break_even_gpu_cores"] < low]
+        for (task, ct, gt), g in low_best.groupby(["task", "cpu_tool", "gpu_tool"]):
+            flagged.append((task, f"{ct} (CPU) vs {gt} (GPU)", g))
+    if flagged:
+        lines += [
+            "",
+            f"Pairs where one GPU is worth fewer than {low:g} cores (*w\\** < {low:g}):",
+            "",
+            "| Task | Pair | Pairs | Median speedup | Median *w\\** | Lowest *w\\** |",
+            "|---|---|---|---|---|---|",
+        ]
+        for task, pair, g in sorted(flagged, key=lambda f: (f[0], f[1])):
+            w, sp = g["break_even_gpu_cores"], g["speedup"].median()
+            lines.append(f"| {task} | {pair} | {len(g)} | {sp:.3g} | {w.median():.3g} | {w.min():.3g} |")
     return "\n".join(lines) + "\n"
 
 
@@ -155,17 +289,27 @@ def write_report(cfg, tier: str, results_dir: Path, out_dir: Path, include_inval
     out_dir.mkdir(parents=True, exist_ok=True)
     records = load_records(results_dir)
     runs = runs_frame(records)
-    weights = (cfg.cluster.get("billing_weights") if hasattr(cfg, "cluster") else None) or {}
-    points = add_cost(points_frame(runs, include_invalid=include_invalid), weights)
+    points = add_allocation(points_frame(runs, include_invalid=include_invalid))
     speed = speedup_table(points)
-    billing = (
-        points.groupby("device")["billing_units"].median().to_dict()
-        if not points.empty and "billing_units" in points
+    best = best_speedup_table(points)
+    allocation = (
+        {
+            dev: (float(g["cores"].median()), float(g["gpus"].median()))
+            for dev, g in points.groupby("device")
+            if g["cores"].notna().any()
+        }
+        if not points.empty and "cores" in points
         else {}
     )
     fits = axis_fits(points)
     models = fit_all(points)
-    for name, df in (("runs", runs), ("points", points), ("speedups", speed), ("axis_fits", fits)):
+    for name, df in (
+        ("runs", runs),
+        ("points", points),
+        ("speedups", speed),
+        ("best_speedups", best),
+        ("axis_fits", fits),
+    ):
         df.to_csv(out_dir / f"{name}.csv", index=False)
     wm = pd.DataFrame(
         [
@@ -190,7 +334,7 @@ def write_report(cfg, tier: str, results_dir: Path, out_dir: Path, include_inval
         except Exception as exc:  # noqa: BLE001
             log.warning("scenario %s: %s", name, exc)
             continue
-        pf = project(models, sc, base, stations, billing)
+        pf = project(models, sc, base, stations, allocation)
         if not pf.empty:
             pf.insert(0, "scenario", name)
             proj_frames.append(pf)
@@ -209,15 +353,21 @@ def write_report(cfg, tier: str, results_dir: Path, out_dir: Path, include_inval
         "sky components, image size, beam model). Sweeps vary one axis at a time around the tier's "
         "reference point.\n"
     )
+    md.append(headline_section(speed, best))
     md.append(environment_section(runs, records))
+    md.append(versions_section(records))
     md.append("\n## CPU vs GPU at identical parameters\n\n")
-    w = (cfg.cluster.get("billing_weights") if hasattr(cfg, "cluster") else None) or {"cpu": 1.0, "gpu": 6.0}
     md.append(
-        "`speedup` is CPU wall time / GPU wall time. `cost_speedup` compares allocation "
-        f"units instead (wall hours x (cores x {w.get('cpu', 1.0)} + GPUs x {w.get('gpu', 6.0)}), the "
-        "cluster's billing weights), i.e. what each answer costs to compute. Both runs get the same "
-        "number of cores; the GPU run adds one GPU.\n\n"
+        "`speedup` is CPU wall time / GPU wall time. Both runs get the same number of cores "
+        "(`cpu_cores`, `gpu_cores`); the GPU run adds `gpus` GPUs. No price is applied.\n\n"
+        "**Applying your own price for a GPU.** If one GPU-hour costs as much as *w* core-hours, "
+        "the CPU run costs `cpu_s x cpu_cores` and the GPU run `gpu_s x (gpu_cores + gpus x w)` "
+        "(in core-seconds). The GPU run is the cheaper one for any *w* below "
+        "`break_even_gpu_cores` = (cpu_s x cpu_cores - gpu_s x gpu_cores) / (gpu_s x gpus). "
+        "A negative value means the CPU run is cheaper even with a free GPU. The raw times and "
+        "allocations are in `speedups.csv` and `points.csv`.\n\n"
     )
+    md.append(plain_break_even(speed if not speed.empty else best))
     md.append(
         md_table(
             speed.sort_values(["task", "tool"]) if not speed.empty else speed,
@@ -234,7 +384,33 @@ def write_report(cfg, tier: str, results_dir: Path, out_dir: Path, include_inval
                 "cpu_s",
                 "gpu_s",
                 "speedup",
-                "cost_speedup",
+                "cpu_cores",
+                "gpu_cores",
+                "gpus",
+                "break_even_gpu_cores",
+            ],
+        )
+    )
+    md.append("\n### Fastest tool on each device\n\n")
+    md.append(
+        "For each task at identical parameters, the fastest CPU tool against the fastest GPU tool "
+        "(any tools, e.g. GPU hyperdrive vs CPU DP3); also in `best_speedups.csv`.\n\n"
+    )
+    md.append(
+        md_table(
+            best.sort_values(["task", "speedup"]) if not best.empty else best,
+            [
+                "task",
+                "dataset",
+                "n_src",
+                "beam",
+                "image_size",
+                "cpu_tool",
+                "cpu_s",
+                "gpu_tool",
+                "gpu_s",
+                "speedup",
+                "break_even_gpu_cores",
             ],
         )
     )
@@ -263,9 +439,10 @@ def write_report(cfg, tier: str, results_dir: Path, out_dir: Path, include_inval
                 "gpu_tool",
                 "gpu_hours",
                 "speedup",
-                "cpu_alloc_units",
-                "gpu_alloc_units",
-                "cost_speedup",
+                "cpu_core_hours",
+                "gpu_core_hours",
+                "gpu_gpu_hours",
+                "break_even_gpu_cores",
             ],
         )
     )

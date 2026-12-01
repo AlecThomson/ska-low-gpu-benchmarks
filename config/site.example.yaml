@@ -18,9 +18,6 @@ cluster:
     gres: "gpu:1"
     cpus_per_task: 32          # equal cores: the GPU run gets the CPU run's cores plus one GPU
     mem: 64G
-  # Relative cost of a CPU-hour and a GPU-hour (e.g. Slurm TRESBillingWeights),
-  # for the cost-normalised speedup.
-  billing_weights: {cpu: 1.0, gpu: 6.0}
 
 # Storage roots. A scheduler-provided per-job local directory works here even
 # though it only exists inside jobs, because jobs load this file themselves.

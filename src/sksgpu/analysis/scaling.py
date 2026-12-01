@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .aggregate import AXIS_COLUMNS
+from .aggregate import AXIS_COLUMNS, break_even_gpu_cores
 
 
 def work_terms(task: str, p: dict) -> dict[str, float]:
@@ -160,9 +160,12 @@ def project(
     scenario: dict,
     base_params: dict,
     station_counts: dict,
-    billing_units: dict | None = None,
+    allocation: dict | None = None,
 ) -> pd.DataFrame:
     """Projected CPU and GPU hours for a pipeline scenario, per task and in total.
+
+    ``allocation`` is {device: (cores, gpus)} per run; with it, each row also has the
+    core-hours and GPU-hours used and the break-even GPU price (in cores).
 
     For each task the fastest fitted tool on each device is used, at the
     scenario's parameters (and for each array size in ``station_counts``).
@@ -203,12 +206,16 @@ def project(
                 if dev in best:
                     row[f"{dev}_tool"] = best[dev][0]
                     row[f"{dev}_hours"] = best[dev][1] * count / 3600
-            for dev in ("cpu", "gpu"):
-                if f"{dev}_hours" in row and billing_units and billing_units.get(dev):
-                    row[f"{dev}_alloc_units"] = row[f"{dev}_hours"] * billing_units[dev]
             if "cpu_hours" in row and "gpu_hours" in row and row["gpu_hours"] > 0:
                 row["speedup"] = row["cpu_hours"] / row["gpu_hours"]
-            if row.get("cpu_alloc_units") and row.get("gpu_alloc_units"):
-                row["cost_speedup"] = row["cpu_alloc_units"] / row["gpu_alloc_units"]
+            if allocation and "cpu_hours" in row and "gpu_hours" in row:
+                (cc, _), (gc, g) = allocation.get("cpu", (None, 0)), allocation.get("gpu", (None, 0))
+                if cc and gc is not None and g:
+                    row["cpu_core_hours"] = row["cpu_hours"] * cc
+                    row["gpu_core_hours"] = row["gpu_hours"] * gc
+                    row["gpu_gpu_hours"] = row["gpu_hours"] * g
+                    row["break_even_gpu_cores"] = break_even_gpu_cores(
+                        row["cpu_hours"], cc, row["gpu_hours"], gc, g
+                    )
             rows.append(row)
     return pd.DataFrame(rows)

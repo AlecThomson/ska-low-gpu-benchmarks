@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
@@ -32,6 +33,19 @@ def record_submission(jobs_dir: Path, step: str, jobs: list[dict], code: str | N
     entry = {"time": datetime.now(timezone.utc).isoformat(), "step": step, "code": code, "jobs": jobs}
     with open(jobs_dir / "submitted.jsonl", "a") as f:
         f.write(json.dumps(entry) + "\n")
+
+
+def submissions(jobs_dir: Path) -> list[dict]:
+    """Every `sksgpu submit` recorded for a tier, oldest first."""
+    f = jobs_dir / "submitted.jsonl"
+    if not f.exists():
+        return []
+    out = []
+    for ln in f.read_text().splitlines():
+        if ln.strip():
+            with contextlib.suppress(ValueError):
+                out.append(json.loads(ln))
+    return out
 
 
 def last_submission(jobs_dir: Path) -> dict | None:

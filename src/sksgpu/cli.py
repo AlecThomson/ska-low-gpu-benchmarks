@@ -580,6 +580,7 @@ def run_plan(
     stamps = dataset_stamps(cfg, plan.specs)
     done = set() if dry_run else done_run_ids(ctx.results_file, reps, stamps)
     stager = Stager(cfg.storage, dry_run=dry_run)
+    code = git_commit()  # the benchmark code's commit, recorded with every result
     records = []
     for dataset, specs in group_by_dataset(shard(plan.specs, idx, count)):
         todo = [s for s in specs if s.run_id not in done]
@@ -598,6 +599,7 @@ def run_plan(
                         "axes": plan.axes.get(spec.run_id),
                         "tier": tier,
                         "dataset_stamp": stamps.get(spec.run_id),
+                        "code_commit": code,
                     },
                 )
         finally:
@@ -899,17 +901,24 @@ def results_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
     """The pass/fail table of the latest result of every run in the tier's current plan
     (older records, and runs no longer in the plan, are left out). Returns (text, bad)."""
     specs, latest = current_results(cfg, tier)
-    rows = sorted(latest.values(), key=lambda r: (r["task"], r["tool"], r["device"]))
-    lines = [f"  {'task':16s} {'tool':22s} {'dev':4s} {'status':7s} {'valid':6s} wall_s  params"]
+    rows = sorted(
+        latest.values(),
+        key=lambda r: (r["task"], r["tool"], r["device"], str((r.get("params") or {}).get("dataset"))),
+    )
+    lines = [
+        f"  {'task':16s} {'tool':22s} {'dev':4s} {'status':7s} {'valid':6s} wall_s  {'dataset':26s} params"
+    ]
     bad = 0
     for r in rows:
         valid = r.get("valid")
         bad += not (r["status"] == "ok" and valid is not False)
         p = r["params"]
-        short = ",".join(f"{k}={p[k]}" for k in ("array", "n_src", "beam", "image_size") if k in p)
+        # The dataset names the array, channels and timesteps (e.g. aa2_sub18_s_ch288_t141).
+        dataset = p.get("dataset") or p.get("array") or "-"
+        short = ",".join(f"{k}={p[k]}" for k in ("n_src", "beam", "image_size") if k in p)
         lines.append(
             f"  {r['task']:16s} {r['tool']:22s} {r['device']:4s} {r['status']:7s} "
-            f"{str(valid):6s} {r['wall_s']:6.1f}  {short}"
+            f"{str(valid):6s} {r['wall_s']:6.1f}  {dataset:26s} {short}"
         )
     missing = len(specs) - len(rows)
     lines.append(
@@ -935,12 +944,13 @@ def status_text(
     running task is on (from its log), and the runs' results. ``plans`` caches the plan
     across refreshes of a watch."""
     from .monitor import (
+        ACTIVE,
         fmt_duration,
         job_summary,
         label,
-        last_submission,
         now_running,
         slurm_jobs,
+        submissions,
         tally,
         verdict,
     )
@@ -948,9 +958,27 @@ def status_text(
 
     plans = {} if plans is None else plans
     jobs_dir = results_dir(cfg, tier) / "jobs"
-    sub = last_submission(jobs_dir) or {}
-    jobs = [{"id": i, "name": "", "array": None} for i in job_ids] if job_ids else sub.get("jobs") or []
-    acct, reasons, slurm_error = slurm_jobs([str(j["id"]) for j in jobs])
+    # The latest submission's jobs, and any from earlier submissions still queued or
+    # running (e.g. a CPU array still waiting after a GPU-only resubmission).
+    subs = submissions(jobs_dir)
+    sub = subs[-1] if subs else {}
+    if job_ids:
+        jobs, earlier = [{"id": i, "name": "", "array": None} for i in job_ids], []
+    else:
+        jobs = list(sub.get("jobs") or [])
+        seen = {str(j["id"]) for j in jobs}
+        earlier = [j for s in subs[:-1] for j in s.get("jobs") or [] if str(j["id"]) not in seen]
+    acct, reasons, slurm_error = slurm_jobs([str(j["id"]) for j in jobs + earlier])
+    if not slurm_error:
+        # An earlier job counts only while Slurm shows it active; with no answer from
+        # Slurm there's no telling, so they're left out rather than shown as unknown.
+        queued = {k.split("_")[0] for k in reasons}
+        live = [
+            j
+            for j in earlier
+            if str(j["id"]) in queued or any(r["state"] in ACTIVE for r in acct.get(str(j["id"]), []))
+        ]
+        jobs = [j for j in earlier if j in live] + jobs
     head = f"tier {tier}  {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
     out = [head + (f"  (refreshing every {interval} s; Ctrl-C to stop)" if interval else "")]
     if "all" not in plans:
@@ -960,7 +988,7 @@ def status_text(
     if slurm_error:
         out.append(f"\nSlurm didn't answer: {slurm_error}")
     if jobs:
-        when = f" (submitted {sub['time'][:16].replace('T', ' ')} UTC)" if sub and not job_ids else ""
+        when = f" (latest submitted {sub['time'][:16].replace('T', ' ')} UTC)" if sub and not job_ids else ""
         out.append(f"\nSlurm jobs{when}:")
         for j in jobs:
             jid = str(j["id"])
@@ -1044,6 +1072,13 @@ def cmd_status(cfg: Config, args) -> int:
     if text:
         with contextlib.suppress(OSError):
             (results_dir(cfg, args.tier) / "status.md").write_text("```\n" + text + "```\n")
+    return 0
+
+
+def cmd_results(cfg: Config, args) -> int:
+    """Every planned run's latest result: one line each, with its dataset and wall time."""
+    text, _ = results_table(cfg, args.tier)
+    print(text)
     return 0
 
 
@@ -1251,6 +1286,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="refresh every SECONDS (default 60, at least 10) until every job is finished",
     )  # fmt: skip
     sp.add_argument("--jobs", help="follow these job ids (comma-separated) instead of the last submission")
+
+    tiered("results", cmd_results, "every run's latest result: dataset, status, wall time")
 
     sp = tiered("logs", cmd_logs, "the end of each failed or invalid run's log")
     sp.add_argument("run_ids", nargs="*", help="these runs instead (any status)")

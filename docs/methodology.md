@@ -81,10 +81,13 @@ timesteps follow from them.
   also get one GPU. Nodes aren't allocated exclusively, so each run records the
   node's load average. Each row also records the CPU and GPU models, the cores
   and GPUs allocated, and the image's compiler flags (`/opt/sksgpu-build.json`).
-- **Two speedups.** The wall-time speedup is CPU time / GPU time. The cost
-  speedup compares allocation cost: wall hours × (cores × 1 + GPUs × 6), with
-  the weights from `cluster.billing_weights`. The pipeline projection reports
-  both.
+- **Speedup and allocation, no price.** The speedup is CPU wall time / GPU
+  wall time. The report applies no price to a GPU: it gives each run's
+  allocation (cores, GPUs) and core-hours and GPU-hours, and, for each pair,
+  the break-even GPU price in cores, `(cpu_s × cpu_cores − gpu_s × gpu_cores) /
+  (gpu_s × gpus)`. The GPU run is cheaper for any GPU priced below it (one
+  GPU-hour costing fewer core-hours), so readers can apply their own price.
+  The pipeline projection reports the same.
 - **Builds for the hardware.** Every compiled tool is built from source for the
   target CPU (`-march`, Rust `target-cpu`, ducc0 from source) and, for GPU
   images, the target GPU architecture (see
@@ -137,14 +140,6 @@ timesteps follow from them.
   `oskar_dipole_cos`.
 - **Same beam cadence.** DP3 evaluates the beam every `beam_cadence.time_interval_s`
   (`beam_interval`), as hyperdrive does once per timeblock.
-
-## Optimised beam evaluation in hyperbeam
-
-Optimisations to hyperbeam's beam evaluation are developed on separate
-branches: hyperbeam `ska-port-perf` and hyperdrive `ska-beam-perf`. They must
-pass hyperbeam's EveryBeam reference tests for all three beam models. With
-`versions.hyperbeam_variant: both` and the `hyperdrive-opt` images built, the
-report shows the release and optimised numbers side by side.
 
 ## Scaling and projection
 

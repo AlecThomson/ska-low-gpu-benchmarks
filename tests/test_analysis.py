@@ -64,20 +64,23 @@ def _records():
 
 
 def test_points_speedups_and_fits():
-    from sksgpu.analysis.aggregate import add_cost
+    from sksgpu.analysis.aggregate import add_allocation
 
     recs = _records()
     for r in recs:
         r["allocated_cpus"] = 32
         r["allocated_gpus"] = 1 if r["device"] == "gpu" else 0
-    pts = add_cost(points_frame(runs_frame(recs)), {"cpu": 1.0, "gpu": 6.0})
+    pts = add_allocation(points_frame(runs_frame(recs)))
     assert len(pts) == 8
-    assert set(pts.loc[pts.device == "cpu", "billing_units"]) == {32.0}
-    assert set(pts.loc[pts.device == "gpu", "billing_units"]) == {38.0}
+    assert set(pts.loc[pts.device == "cpu", "gpus"]) == {0.0} and set(
+        pts.loc[pts.device == "gpu", "gpus"]
+    ) == {1.0}
+    assert np.allclose(pts["core_hours"], pts["wall_s"] / 3600 * 32)
     sp = speedup_table(pts)
     assert np.allclose(sp["speedup"], 10 / 1.01, rtol=0.02)
-    # Cost speedup = wall speedup x (32 / 38).
-    assert np.allclose(sp["cost_speedup"], sp["speedup"] * 32 / 38, rtol=1e-9)
+    # No price: the break-even GPU price in cores, 32 x (speedup - 1) with equal cores.
+    assert np.allclose(sp["break_even_gpu_cores"], 32 * (sp["speedup"] - 1), rtol=1e-9)
+    assert "cost_speedup" not in sp
     fits = axis_fits(pts)
     slope = fits[(fits.axis == "n_src") & (fits.device == "cpu")]["slope"].iloc[0]
     assert 0.5 < slope < 1.05
@@ -114,8 +117,8 @@ def test_projection_runs():
         "beam": "analytic",
     }
     sc = {"repeats": {"n_subbands": 2, "calibrate": 3}}
-    df = project(models, sc, base, {"AA2": 68, "AA*": 307}, {"cpu": 32.0, "gpu": 38.0})
-    assert {"cpu_alloc_units", "gpu_alloc_units", "cost_speedup"} <= set(df.columns)
+    df = project(models, sc, base, {"AA2": 68, "AA*": 307}, {"cpu": (32.0, 0.0), "gpu": (32.0, 1.0)})
+    assert {"cpu_core_hours", "gpu_core_hours", "gpu_gpu_hours", "break_even_gpu_cores"} <= set(df.columns)
     assert set(df["array"]) == {"AA2", "AA*"}
     row = df[df.array == "AA2"].iloc[0]
     assert row["speedup"] > 5
@@ -160,3 +163,75 @@ def test_write_report(tmp_path, cfg, env_dirs, monkeypatch):
     assert "Runtime [s] vs n_src" in text
     assert (tmp_path / "out" / "points.csv").exists()
     assert len(load_records(res)) == len(_records())
+
+
+def test_versions_section_lists_what_was_built():
+    from sksgpu.analysis.report import versions_section
+
+    sha = "b44a22751c0b58d180debea120c9b0018947143e"
+    recs = [
+        {"build": {"image": "astron", "target": "cpu", "revision": "abc1234", "cflags": "-O3 -march=znver3",
+                   "refs": {"dp3": sha, "wsclean": "v3.8"}}, "code_commit": "c0de"},
+        {"build": {"image": "astron", "target": "gpu", "revision": "abc1234", "cuda_arch": "90",
+                   "refs": {"dp3": sha, "wsclean": "v3.8"}}, "code_commit": "c0de"},
+    ]  # fmt: skip
+    text = versions_section(recs)
+    assert f"| dp3 | `{sha}` | commit | https://git.astron.nl/RD/DP3 | astron-cpu, astron-gpu |" in text
+    assert "| wsclean | `v3.8` | tag/release | https://gitlab.com/aroffringa/wsclean |" in text
+    assert "| astron | gpu | `abc1234` |" in text and "Benchmark code: `c0de`." in text
+    assert "No image build records" in versions_section([{}])
+
+
+def _pts(rows):
+    import pandas as pd
+
+    from sksgpu.analysis.aggregate import add_allocation
+
+    df = pd.DataFrame(
+        [
+            {"task": t, "tool": tool, "device": dev, "variant": "release", "dataset": ds, "n_src": 10,
+             "wall_s": w, "allocated_cpus": 32, "allocated_gpus": 1 if dev == "gpu" else 0}
+            for t, tool, dev, ds, w in rows
+        ]
+    )  # fmt: skip
+    return add_allocation(df)
+
+
+def test_best_per_device_picks_the_fastest_tool_on_each():
+    from sksgpu.analysis.aggregate import best_speedup_table
+
+    pts = _pts([
+        ("calibrate", "dp3", "cpu", "d1", 100.0),
+        ("calibrate", "hyperdrive", "cpu", "d1", 50.0),
+        ("calibrate", "hyperdrive", "gpu", "d1", 5.0),
+        ("calibrate", "hyperdrive-everybeam", "gpu", "d1", 40.0),
+        ("calibrate", "dp3", "cpu", "d2", 80.0),  # no GPU run on d2: no pair
+    ])  # fmt: skip
+    best = best_speedup_table(pts)
+    assert len(best) == 1
+    r = best.iloc[0]
+    assert (r.cpu_tool, r.cpu_s, r.gpu_tool, r.gpu_s) == ("hyperdrive", 50.0, "hyperdrive", 5.0)
+    assert r.speedup == 10.0
+    # w* = (cpu_s x cpu_cores - gpu_s x gpu_cores) / (gpu_s x gpus) = (1600 - 160) / 5.
+    assert r.break_even_gpu_cores == (50 * 32 - 5 * 32) / 5
+
+
+def test_headline_section_reports_medians_and_flags_low_break_even():
+    from sksgpu.analysis.aggregate import best_speedup_table, speedup_table
+    from sksgpu.analysis.report import headline_section, plain_break_even
+
+    pts = _pts([
+        ("calibrate", "hyperdrive", "cpu", "d1", 180.0),
+        ("calibrate", "hyperdrive", "gpu", "d1", 20.0),  # 9x: w* = 256
+        ("calibrate", "hyperdrive-everybeam", "cpu", "d1", 520.0),
+        ("calibrate", "hyperdrive-everybeam", "gpu", "d1", 400.0),  # 1.3x: w* = 9.6
+    ])  # fmt: skip
+    speed, best = speedup_table(pts), best_speedup_table(pts)
+    text = headline_section(speed, best)
+    assert "## Headline numbers" in text
+    # Same-tool: 2 pairs, median speedup (9 + 1.3) / 2, median w* (256 + 9.6) / 2.
+    assert "| calibrate | 2 | 5.15 | 133 | 1 | 9 | 256 |" in text
+    assert "| calibrate | hyperdrive-everybeam (same tool) | 1 | 1.3 | 9.6 | 9.6 |" in text
+    assert "hyperdrive (same tool)" not in text  # w* = 256: not flagged
+    assert "the same 32 cores" in plain_break_even(speed) and "free GPU" in plain_break_even(speed)
+    assert "No CPU/GPU pairs yet" in headline_section(speed.iloc[0:0], best.iloc[0:0])

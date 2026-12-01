@@ -23,8 +23,6 @@ from . import (
     beam_data_placeholder,
     beam_names,
     dp3_beam_interval,
-    hyperbeam_variants,
-    hyperdrive_container,
 )
 
 TASK = "calibrate"
@@ -240,7 +238,7 @@ def _hyperdrive(cfg, point, ds, device: str, variant: str, everybeam: bool) -> R
         device=device,
         params={**base_params(point, ds), "check": CHECK, "uv_min_lambda": uv_min_lambda(cfg)},
         argv=argv,
-        container=hyperdrive_container(variant),
+        container="hyperdrive",
         dataset=ds.name,
         variant=variant,
         parser="hyperdrive",
@@ -264,8 +262,8 @@ def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
         if dev == "cpu":  # DP3 is CPU only (see the module docstring)
             out.append(_dp3(cfg, point, ds, dev))
             out.append(_dp3_gaincal(cfg, point, ds))
-        for variant in hyperbeam_variants(cfg):
-            out.append(_hyperdrive(cfg, point, ds, dev, variant, everybeam=False))
+        # "release": the hyperbeam build tested (kept in the run id as before).
+        out.append(_hyperdrive(cfg, point, ds, dev, "release", everybeam=False))
         if point["beam"] != "none":
             out.append(_hyperdrive(cfg, point, ds, dev, "release", everybeam=True))
     return out

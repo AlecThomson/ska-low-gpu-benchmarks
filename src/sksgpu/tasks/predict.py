@@ -18,8 +18,6 @@ from . import (
     beam_data_placeholder,
     beam_names,
     dp3_beam_interval,
-    hyperbeam_variants,
-    hyperdrive_container,
 )
 
 TASK = "predict"
@@ -98,7 +96,7 @@ def _hyperdrive(cfg, point, ds, device, variant) -> RunSpec:
         device=device,
         params=base_params(point, ds),
         argv=argv,
-        container=hyperdrive_container(variant),
+        container="hyperdrive",
         dataset=ds.name,
         variant=variant,
         parser="hyperdrive",
@@ -149,8 +147,7 @@ def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
     for dev in device_list:
         if dev == "cpu":
             out.append(_dp3(cfg, point, ds))
-        for variant in hyperbeam_variants(cfg):
-            out.append(_hyperdrive(cfg, point, ds, dev, variant))
+        out.append(_hyperdrive(cfg, point, ds, dev, "release"))  # kept in the run id as before
         if point["beam"] in ("none", "analytic"):
             out.append(_oskar(cfg, point, ds, dev))
     return out
