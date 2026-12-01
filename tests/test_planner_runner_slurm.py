@@ -375,3 +375,35 @@ def test_gains_pass_or_fail_on_the_data_residual(cfg, tmp_path, monkeypatch):
     # and a large one fails them.
     resid = 0.2
     assert validate.check_gains({**spec, "data": "x.ms"}, {})["ok"] is False
+
+
+def test_time_budget_covers_the_whole_run_and_a_timeout_is_final(tmp_path, cfg):
+    # Each execution takes ~0.6 s; the budget (1 s) runs out during the first repeat.
+    spec = RunSpec("unit", "python", "cpu", {"n": 2}, [sys.executable, "-c", "import time; time.sleep(0.6)"])
+    ctx = RunContext(
+        cfg=cfg,
+        results_file=tmp_path / "r.jsonl",
+        log_dir=tmp_path / "logs",
+        work_dir=tmp_path / "work",
+        repeats=3,
+        warmup=1,
+        timeout_s=1.0,
+    )
+    recs = execute(spec, ctx, {})
+    assert [r["status"] for r in recs] == ["ok", "timeout"]  # warm-up, then out of budget: stop
+    assert "time budget" in (tmp_path / "logs" / spec.run_id / "repeat1.log").read_text()
+    # A timeout is a result: the run isn't done again.
+    assert spec.run_id in done_run_ids(ctx.results_file, 3)
+
+
+@needs_array
+def test_gains_are_judged_only_in_tiers_that_ask(cfg, env_dirs):
+    def gates(tier):
+        return {
+            sp.validate["gate"]
+            for sp in build_plan(cfg, tier).specs
+            if sp.task == "calibrate" and sp.params.get("beam") == "analytic"
+        }
+
+    assert gates("S") == {True}  # noiseless, sky = model: judged
+    assert gates("M") == {False}  # noise and a partial model: recorded, not judged

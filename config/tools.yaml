@@ -107,7 +107,7 @@ cluster:
   # short jobs let all its array tasks run at once (and fit short partitions).
   time_small: "00:45:00"
   modules: ${SKSGPU_MODULES:-}   # `module load`ed in every job (space-separated), e.g. apptainer
-  timeout_s: 21600            # per-run timeout inside a job
+  timeout_s: 18000            # time budget per run (warm-up + repeats), under the task's 6 h
   timeout_s_tiers: {S: 900}   # shorter per-run timeouts by tier (the smoke test)
   # A run whose processes together use more than this fraction of the job's
   # memory (Slurm --mem / the job's cgroup) is killed and recorded as
@@ -125,7 +125,7 @@ cluster:
     partition: ${SKSGPU_SLURM_PARTITION_CPU:-}      # empty -> the default partition
     qos: ${SKSGPU_SLURM_QOS_CPU:-}
     cpus_per_task: 32         # threads for the run (recorded with every result)
-    mem: 64G
+    mem: 128G                 # hyperdrive holds every visibility in memory (>64G for 3.7e8)
     time: "06:00:00"
     exclusive: false
     extra_sbatch: []
@@ -135,7 +135,7 @@ cluster:
     qos: ${SKSGPU_SLURM_QOS_GPU:-}
     gres: "gpu:1"
     cpus_per_task: 32         # host cores, also the GPU tool's threads
-    mem: 64G
+    mem: 128G                 # hyperdrive holds every visibility in memory (>64G for 3.7e8)
     time: "06:00:00"
     exclusive: false          # exclusive would take (and bill) every GPU of the node
     extra_sbatch: []

@@ -122,6 +122,9 @@ def build_plan(cfg, tier_name: str, tasks: list[str] | None = None, device: str 
     tier = cfg.tier(tier_name)
     wanted = tasks or [t for t in TASKS if t in (tier.get("sweeps") or {}) or t in ("io",)]
     device_list = ["cpu", "gpu"] if device in (None, "all") else [device]
+    # Gains and models are judged against the truth only where the data are noiseless
+    # and their sky is the model (tier S); elsewhere their errors are recorded.
+    judge = bool(tier.get("judge_gains", False))
     plan = Plan(tier=tier_name)
     seen: set[str] = set()
     for task in wanted:
@@ -143,6 +146,8 @@ def build_plan(cfg, tier_name: str, tasks: list[str] | None = None, device: str 
                 if rid in seen:
                     continue
                 seen.add(rid)
+                if not judge and (spec.validate or {}).get("kind") in ("gains_vs_truth", "model_vs_truth"):
+                    spec.validate["gate"] = False
                 plan.specs.append(spec)
                 if spec.dataset:
                     plan.datasets[spec.dataset] = ds
