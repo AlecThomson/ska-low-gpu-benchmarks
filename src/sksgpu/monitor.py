@@ -3,9 +3,10 @@
 * ``record_submission`` / ``last_submission``: what ``sksgpu submit`` sent to
   Slurm, kept in ``<results>/<tier>/jobs/submitted.jsonl``.
 * ``slurm_jobs``: those jobs' state from ``sacct`` and ``squeue`` (pending
-  reasons), array tasks counted per state.
+  reasons), array tasks counted per state, and whether Slurm answered.
 * ``latest_results`` / ``tally``: each planned run's newest result on the
   current version of its dataset, counted per task and device.
+* ``shard_progress``: runs done per array task (shard).
 * ``now_running``: what each running array task is doing, from its log.
 * ``clean_log``: a run's log without the ``/usr/bin/time -v`` block and
   apptainer's INFO lines.
@@ -16,7 +17,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import statistics
 import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -76,36 +76,70 @@ def parse_sacct(text: str) -> dict[str, list[dict]]:
 
 
 def parse_squeue(text: str) -> dict[str, str]:
-    """``squeue -h -o %i|%T|%r`` -> {job id (with task): pending reason}."""
+    """``squeue -h -o %i|%T|%r`` -> {job id (with task): pending reason, or "" when not
+    pending}: every job Slurm still has queued or running."""
     out = {}
     for line in text.splitlines():
         parts = line.split("|")
-        if len(parts) >= 3 and parts[1] == "PENDING":
-            out[parts[0]] = parts[2]
+        if len(parts) >= 3:
+            out[parts[0]] = parts[2] if parts[1] == "PENDING" else ""
     return out
 
 
-def slurm_jobs(ids: list[str]) -> tuple[dict[str, list[dict]], dict[str, str]]:
-    """sacct rows and squeue pending reasons for these job ids (empty if Slurm isn't here)."""
+SLURM_TIMEOUT_S = 30
+
+
+def _ask(cmd: list[str]) -> tuple[str, str | None]:
+    """A Slurm command's output, and an error if it didn't answer (timed out or failed)."""
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=SLURM_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return "", f"{cmd[0]} didn't answer within {SLURM_TIMEOUT_S} s"
+    except OSError as exc:
+        return "", f"{cmd[0]}: {exc}"
+    if out.returncode != 0:
+        tail = (out.stderr.strip().splitlines() or [""])[-1][:200]
+        return "", f"{cmd[0]} failed (exit {out.returncode}): {tail}"
+    return out.stdout, None
+
+
+def slurm_jobs(ids: list[str]) -> tuple[dict[str, list[dict]], dict[str, str], str | None]:
+    """sacct rows and squeue entries for these job ids, and an error when Slurm didn't
+    answer (then the rows are missing, not finished). Empty, no error, without Slurm here."""
     ids = [i for i in ids if i and i.isdigit()]
     if not ids or not shutil.which("sacct"):
-        return {}, {}
+        return {}, {}, None
     joined = ",".join(ids)
-    acct = subprocess.run(
-        ["sacct", "-X", "-P", "-n", "-j", joined, "-o", "JobID,JobName,State,Elapsed,ExitCode"],
-        capture_output=True,
-        text=True,
-    ).stdout
+    acct, err = _ask(["sacct", "-X", "-P", "-n", "-j", joined, "-o", "JobID,JobName,State,Elapsed,ExitCode"])
     queue = ""
     if shutil.which("squeue"):
-        queue = subprocess.run(
-            ["squeue", "-h", "-j", joined, "-o", "%i|%T|%r"], capture_output=True, text=True
-        ).stdout
-    return parse_sacct(acct), parse_squeue(queue)
+        queue, qerr = _ask(["squeue", "-h", "-j", joined, "-o", "%i|%T|%r"])
+        err = err or qerr
+    return parse_sacct(acct), parse_squeue(queue), err
+
+
+def task_states(rows: list[dict]) -> dict[int, str]:
+    """Array task index -> state, from a job's sacct rows (pending ranges expanded)."""
+    out: dict[int, str] = {}
+    for r in rows:
+        task = r["task"]
+        if task.startswith("["):
+            for part in task.strip("[]").split("%")[0].split(","):
+                if "-" in part:
+                    a, b = part.split("-", 1)
+                    out.update({i: r["state"] for i in range(int(a), int(b) + 1)})
+                elif part.strip():
+                    out[int(part)] = r["state"]
+        elif task.isdigit():
+            out[int(task)] = r["state"]
+    return out
 
 
 def job_summary(rows: list[dict], reasons: dict[str, str], job_id: str) -> tuple[str, bool]:
-    """One line per job: task counts per state and pending reasons; and whether it's active."""
+    """One line per job: task counts per state and pending reasons; and whether it may
+    still be active. A job is finished only when sacct has rows for it, all in a final
+    state, and squeue no longer lists it: no rows (not in sacct yet, or Slurm didn't
+    answer) is not finished."""
     counts: Counter = Counter()
     for r in rows:
         counts[r["state"]] += r["n"]
@@ -118,7 +152,9 @@ def job_summary(rows: list[dict], reasons: dict[str, str], job_id: str) -> tuple
             if state == "PENDING" and why:
                 bit += f" ({', '.join(why)})"
             bits.append(bit)
-    return ", ".join(bits) or "not in sacct yet", any(s in ACTIVE for s in counts)
+    queued = any(k.split("_")[0] == job_id for k in reasons)
+    active = not counts or queued or any(s in ACTIVE for s in counts)
+    return ", ".join(bits) or "not in sacct yet", active
 
 
 # ---------------------------------------------------------------------------
@@ -166,71 +202,18 @@ def tally(specs, latest: dict[str, dict], rerun: bool = False) -> dict[tuple[str
     return dict(out)
 
 
-def runs_left(specs, latest: dict[str, dict]) -> list:
-    """Planned runs still to do: no result yet, or a failed or invalid one (those run again)."""
-    return [s for s in specs if verdict(latest.get(s.run_id)) in ("to run", "failed", "invalid")]
-
-
-# What makes runs of one kind take alike: the most specific first.
-_SIZE_KEYS = ("beam", "n_src", "dataset", "image_size")
-
-
-def _kinds(task, tool, device, params: dict) -> list[tuple]:
-    sizes = tuple(params.get(k) for k in _SIZE_KEYS)
-    return [
-        (task, tool, device, sizes),
-        (task, tool, device, params.get("beam")),
-        (task, tool, device),
-        (task, device),
-        (),
-    ]
-
-
-def time_left_s(
-    specs,
-    latest: dict[str, dict],
-    workers: int,
-    history: list[dict] | None = None,
-    executions: int = 1,
-    running: dict[str, float] | None = None,
-) -> tuple[float, int] | None:
-    """Rough time left, over the array tasks working, and how many running runs have
-    gone past their estimate.
-
-    Each run left takes ``executions`` (warm-ups + repeats) times the median wall time
-    of one execution of the most alike runs that passed: the same run id, then the same
-    task, tool, device, beam, source count, dataset and image size, then fewer of those
-    (see ``_kinds``); for each, current results first, then ``history`` (every record of
-    the tier, e.g. from before a settings change gave the runs new ids). ``running``
-    (run id -> seconds since it started) takes off the time already spent.
-    None when there's nothing to go on."""
-
-    def medians(records) -> dict:
-        walls: dict = defaultdict(list)
-        for r in records:
-            if r.get("status") == "ok" and r.get("wall_s") is not None:
-                w = float(r["wall_s"])
-                walls[r.get("run_id")].append(w)
-                for k in _kinds(r.get("task"), r.get("tool"), r.get("device"), r.get("params") or {}):
-                    walls[k].append(w)
-        return {k: statistics.median(v) for k, v in walls.items()}
-
-    left = runs_left(specs, latest)
-    if not left:
-        return 0.0, 0
-    now, past = medians(latest.values()), medians(history or [])
-    running = running or {}
-    total, over = 0.0, 0
-    for s in left:
-        keys = [s.run_id, *_kinds(s.task, getattr(s, "tool", None), s.device, getattr(s, "params", {}) or {})]
-        one = next((m[k] for k in keys for m in (now, past) if k in m), None)
-        if one is None:
-            return None
-        guess = one * max(1, executions)
-        spent = running.get(s.run_id, 0.0)
-        over += spent > guess
-        total += max(guess - spent, 0.0)
-    return total / max(1, workers), over
+def shard_progress(shards: list[list], latest: dict[str, dict]) -> list[dict]:
+    """For each shard (the runs one array task runs): runs planned, runs with a current
+    result, and how many of those failed or are invalid. Facts only, no estimates."""
+    out = []
+    for runs in shards:
+        verdicts = [verdict(latest.get(s.run_id)) for s in runs]
+        out.append({
+            "planned": len(runs),
+            "done": sum(v != "to run" for v in verdicts),
+            "bad": sum(v in ("failed", "invalid") for v in verdicts),
+        })  # fmt: skip
+    return out
 
 
 STARTING = re.compile(
