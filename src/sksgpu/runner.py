@@ -601,6 +601,7 @@ def execute(
             "status": "ok" if code == 0 else ("timeout" if code == "timeout" else "failed"),
             "exit_code": code,
             "wall_s": wall,
+            "budget_s": budget,  # the time this run had, all executions
             "peak_rss_gb": round(peak / 2**30, 2) if peak else None,
             "internal": internal,
             **_parse_gnu_time(text[-4000:]),

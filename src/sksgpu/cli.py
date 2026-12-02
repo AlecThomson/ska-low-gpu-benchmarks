@@ -584,7 +584,7 @@ def run_plan(
 
         try:  # each record goes straight into the results database (the file is the backup)
             db = store.connect(cfg)
-            st = store.states(db, tier, plan.specs, reps, stamps)
+            st = store.states(db, tier, plan.specs, reps, stamps, tier_limit_s(cfg, tier))
             done = {r for r, v in st.items() if v["state"] in (store.DONE, store.FINAL, store.SKIPPED)}
         except Exception as exc:  # noqa: BLE001 - run anyway; `sksgpu import` loads the backup files
             log.warning("results database unavailable (%s); judging what's done from the result files", exc)
@@ -781,13 +781,19 @@ def open_db(cfg: Config, tier: str, slurm: bool = True):
     return db
 
 
+def tier_limit_s(cfg: Config, tier: str) -> float:
+    """The time a run of this tier is given (cluster.timeout_s, or the tier's own)."""
+    cl = cfg.cluster
+    return float((cl.get("timeout_s_tiers") or {}).get(tier) or cl.get("timeout_s", 82800))
+
+
 def run_states(cfg: Config, tier: str, specs, repeats: int | None = None, db=None) -> dict:
     """run id -> {state, reason, attempt, records} for these runs (``store.decide``)."""
     from . import store
 
     db = db or open_db(cfg, tier)
     reps = tier_repeats(cfg, tier) if repeats is None else repeats
-    return store.states(db, tier, specs, reps, dataset_stamps(cfg, specs))
+    return store.states(db, tier, specs, reps, dataset_stamps(cfg, specs), tier_limit_s(cfg, tier))
 
 
 def runs_to_do(cfg: Config, tier: str, device: str, tasks=None, resim=(), repeats=None) -> list[str]:
@@ -1151,8 +1157,12 @@ def cmd_runs(cfg: Config, args) -> int:
 
     specs = build_plan(cfg, args.tier, device=args.device).specs
     st = run_states(cfg, args.tier, specs)
-    want = (args.state or "").replace("-", " ")
-    rows = [(s, st[s.run_id]) for s in specs if not want or st[s.run_id]["state"] == want]
+
+    def norm(state: str) -> str:  # "needs-re-run", "needs re-run" and "needs re run" alike
+        return state.replace(" ", "-").lower()
+
+    want = norm(args.state or "")
+    rows = [(s, st[s.run_id]) for s in specs if not want or norm(st[s.run_id]["state"]) == want]
     for s, v in rows:
         print(f"  {s.run_id}  {v['state']:13s} {s.label()}  {v['reason']}")
     counts: dict[str, int] = {}
