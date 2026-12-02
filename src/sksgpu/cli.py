@@ -686,11 +686,14 @@ def cmd_submit(cfg: Config, args) -> int:
     submitted: list[dict] = []
     resim: list[str] = []  # datasets this submission simulates (again)
     small_time = cfg.cluster.get("time_small") if tier == "S" else None
+    tier_time = (cfg.cluster.get("time_tiers") or {}).get(tier)
 
     def send(job, script_name: str) -> str | None:
         """Write and submit one job; remember it for `sksgpu status`."""
         if small_time and not job.name.startswith("sksgpu-summary"):
             job.time = small_time  # tier S: short jobs reserve little of the QOS's CPU-minutes
+        elif tier_time and not job.name.startswith(("sksgpu-prep", "sksgpu-summary")):
+            job.time = tier_time  # e.g. tier L: a week, for the benchmark and simulation tasks
         script = slurm.write_script(jobs_dir / script_name, slurm.render_job(cfg, job, code_dir, env_setup))
         job_id = slurm.sbatch(script, args.dry_run)
         submitted.append({"id": job_id, "name": job.name, "array": job.array, "dependency": job.dependency})
