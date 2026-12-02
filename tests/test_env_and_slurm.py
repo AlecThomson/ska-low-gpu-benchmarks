@@ -329,7 +329,7 @@ def test_submit_arrays_lists_only_runs_not_done(cfg, tmp_path, monkeypatch):
     res = tmp_path / "data" / "sksgpu" / "results" / "S"
     res.mkdir(parents=True)
     recs = [
-        *[{"run_id": gpu[0], "status": "ok", "valid": True}] * 3,  # done: 3 good repeats
+        *[{"run_id": gpu[0], "status": "ok", "valid": True, "repeat": i} for i in range(3)],  # done
         {"run_id": gpu[1], "status": "timeout"},  # done: a timeout is a result
         {"run_id": gpu[2], "status": "ok", "valid": False},  # invalid: run again
         {"run_id": gpu[3], "status": "failed"},  # failed: run again

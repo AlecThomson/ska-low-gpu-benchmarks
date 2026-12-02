@@ -296,3 +296,13 @@ def test_status_follows_earlier_active_submissions(cfg, env_dirs, monkeypatch, t
     answer("100_0|sksgpu-S-cpu|COMPLETED|0|0:0\n200_0|sksgpu-S-gpu|COMPLETED|00:02:00|0:0\n")
     text, active, _ = cli.status_text(cfg, "S")
     assert not active
+
+
+def test_a_timeout_in_the_warmup_is_the_runs_result():
+    specs = [_Spec("slow", "beam", "gpu")]
+    recs = [{"run_id": "slow", "status": "timeout", "warmup": True, "timestamp": "1"}]
+    latest = monitor.latest_results(specs, {}, recs)
+    assert monitor.verdict(latest.get("slow")) == "timeout"
+    # An ordinary warm-up still doesn't count.
+    recs = [{"run_id": "slow", "status": "ok", "warmup": True, "timestamp": "1"}]
+    assert monitor.latest_results(specs, {}, recs) == {}
