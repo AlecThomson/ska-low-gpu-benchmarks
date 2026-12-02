@@ -154,6 +154,11 @@ storage:
   archive: ${SKSGPU_DATA}/sksgpu
   fast: ${SKSGPU_LOCAL:-/tmp}  # a site profile may use the scheduler's per-job local dir
   results: ${SKSGPU_DATA}/sksgpu/results
+  # The results database (SQLite): every task writes each result into it, and
+  # submit/status/runs/report read it. Put it on a disk every node sees and that
+  # isn't purged; it needs working file locks (most NFS does). Default (empty):
+  # sksgpu.sqlite next to the tiers' results directories.
+  ledger: ${SKSGPU_LEDGER:-}
   fast_quota_gb: 300
   fast_min_free_gb: 20
   stage: true                 # false: read straight from the archive (I/O numbers then reflect it)

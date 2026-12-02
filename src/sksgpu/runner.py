@@ -508,8 +508,11 @@ def run_guarded(cmd, *, env, cwd, stdout, timeout: float | None, mem_limit: int 
     return (reason or code), (peak or None)
 
 
-def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | None = None) -> list[dict]:
-    """Run one spec (warm-up + repeats). Returns the records written."""
+def execute(
+    spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | None = None, on_record=None
+) -> list[dict]:
+    """Run one spec (warm-up + repeats). Returns the records written. ``on_record`` is
+    called with each record as soon as it's written (e.g. to store it in the database)."""
     from . import parsers, validate
 
     cfg = ctx.cfg
@@ -630,8 +633,13 @@ def execute(spec: RunSpec, ctx: RunContext, placeholders: dict, meta: dict | Non
                 rec["validation"] = {"ok": False, "error": repr(exc)}
                 rec["valid"] = False
         records.append(rec)
-        with open(ctx.results_file, "a") as f:
+        with open(ctx.results_file, "a") as f:  # the backup copy
             f.write(json.dumps(rec, default=str) + "\n")
+        if on_record:
+            try:
+                on_record(rec)
+            except Exception as exc:  # noqa: BLE001 - the backup file has it; `sksgpu db import` loads it
+                log.warning("couldn't store %s in the results database: %s", spec.run_id, exc)
         log.info(
             "%s %s %s: %.2f s (%s)",
             spec.run_id,

@@ -292,11 +292,15 @@ def write_report(
     out_dir: Path,
     include_invalid: bool = False,
     planned: set[str] | None = None,
+    records: list[dict] | None = None,
+    not_done: list[dict] | None = None,
 ) -> Path:
-    """The report on a tier's results. With ``planned`` (run ids of the tier's current
-    plan), records of runs no longer planned (e.g. dropped tools) are left out."""
+    """The report on a tier's results: ``records`` (from the results database: the
+    done runs' measurements), or else every record in ``results_dir``'s files. With
+    ``planned`` (run ids of the tier's current plan), records of runs no longer
+    planned are left out. ``not_done`` (run, state, reason) are listed at the end."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    records = load_records(results_dir)
+    records = load_records(results_dir) if records is None else records
     n_unplanned = 0
     if planned is not None:
         kept = [r for r in records if r.get("run_id") in planned]
@@ -465,6 +469,11 @@ def write_report(
             ],
         )
     )
+    if not_done:
+        nd = pd.DataFrame(not_done)
+        md.append(f"\n## Runs not done ({len(nd)})\n\n")
+        md.append("Not in the numbers above; their state and the reason, from the results database.\n\n")
+        md.append(md_table(nd.sort_values(["state", "run"]), ["run_id", "run", "state", "reason"]))
     if not runs.empty:
         bad = runs[(runs["status"] != "ok") | (runs.get("valid", pd.Series(dtype=object)) == False)]  # noqa: E712
         if not bad.empty:

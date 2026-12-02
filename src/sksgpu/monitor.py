@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import re
 import shutil
 import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 ACTIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZING", "SUSPENDED"}
 
@@ -129,6 +132,27 @@ def slurm_jobs(ids: list[str]) -> tuple[dict[str, list[dict]], dict[str, str], s
         queue, qerr = _ask(["squeue", "-h", "-j", joined, "-o", "%i|%T|%r"])
         err = err or qerr
     return parse_sacct(acct), parse_squeue(queue), err
+
+
+def slurm_states(job_ids: list[str], since: str | None = None) -> dict[str, str]:
+    """{job id: Slurm state} for these jobs (array tasks by their own job id), from
+    sacct, from ``since`` (a date; sacct otherwise lists only today's jobs). Empty
+    if Slurm isn't here or doesn't answer."""
+    ids = [i for i in job_ids if i and str(i).isdigit()]
+    if not ids or not shutil.which("sacct"):
+        return {}
+    cmd = ["sacct", "-X", "-P", "-n", "-o", "JobIDRaw,State", "-j", ",".join(ids)]
+    if since:
+        cmd += ["-S", since]
+    out, err = _ask(cmd)
+    if err:
+        log.warning("%s", err)
+    states = {}
+    for line in out.splitlines():
+        parts = line.split("|")
+        if len(parts) >= 2 and parts[1]:
+            states[parts[0]] = parts[1].split()[0]  # "CANCELLED by 123" -> CANCELLED
+    return states
 
 
 def job_summary(rows: list[dict], reasons: dict[str, str], job_id: str) -> tuple[str, bool]:

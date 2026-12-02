@@ -20,9 +20,9 @@ import hashlib
 import json
 import logging
 import os
-import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -578,9 +578,25 @@ def run_plan(
         timeout_s=(cfg.cluster.get("timeout_s_tiers") or {}).get(tier),
     )
     stamps = dataset_stamps(cfg, plan.specs)
-    done = set() if dry_run else done_run_ids(ctx.results_file, reps, stamps)
+    db = None
+    if not dry_run:
+        from . import store
+
+        try:  # each record goes straight into the results database (the file is the backup)
+            db = store.connect(cfg)
+            st = store.states(db, tier, plan.specs, reps, stamps)
+            done = {r for r, v in st.items() if v["state"] in (store.DONE, store.FINAL, store.SKIPPED)}
+        except Exception as exc:  # noqa: BLE001 - run anyway; `sksgpu import` loads the backup files
+            log.warning("results database unavailable (%s); judging what's done from the result files", exc)
+            db, done = None, done_run_ids(ctx.results_file, reps, stamps)
+    else:
+        done = set()
     stager = Stager(cfg.storage, dry_run=dry_run)
     code = git_commit()  # the benchmark code's commit, recorded with every result
+    # This attempt: the Slurm task's own job id, or this process outside Slurm.
+    attempt = (
+        os.environ.get("SLURM_JOB_ID") or f"local-{socket.gethostname()}-{os.getpid()}-{int(time.time())}"
+    )
     records = []
     for dataset, specs in group_by_dataset(shard(plan.specs, idx, count)):
         todo = [s for s in specs if s.run_id not in done]
@@ -591,6 +607,18 @@ def run_plan(
             if dataset:
                 staged = stager.stage(dataset)
             for spec in todo:
+                on_record = None
+                if db is not None:
+                    from . import store
+
+                    try:
+                        store.started(db, tier, spec.run_id, attempt, host=socket.gethostname())
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("couldn't note the attempt in the results database: %s", exc)
+
+                    def on_record(rec, db=db):
+                        store.add(db, [rec], tier)
+
                 records += execute(
                     spec,
                     ctx,
@@ -600,7 +628,9 @@ def run_plan(
                         "tier": tier,
                         "dataset_stamp": stamps.get(spec.run_id),
                         "code_commit": code,
+                        "attempt": attempt,
                     },
+                    on_record=on_record,
                 )
         finally:
             if dataset:
@@ -734,17 +764,43 @@ def cmd_submit(cfg: Config, args) -> int:
     return 0
 
 
+def tier_repeats(cfg: Config, tier: str) -> int:
+    """Repeats per run: the smoke test runs each once."""
+    return 1 if tier == "S" else int(cfg.sizes.get("repeats", 3))
+
+
+def open_db(cfg: Config, tier: str, slurm: bool = True):
+    """The results database, with any backup-file lines it lacks loaded and (on the
+    login node) Slurm's verdict on attempts that stopped short."""
+    from . import store
+
+    db = store.connect(cfg)
+    store.import_files(db, results_dir(cfg, tier), tier)
+    if slurm:
+        store.update_slurm(db, tier)
+    return db
+
+
+def run_states(cfg: Config, tier: str, specs, repeats: int | None = None, db=None) -> dict:
+    """run id -> {state, reason, attempt, records} for these runs (``store.decide``)."""
+    from . import store
+
+    db = db or open_db(cfg, tier)
+    reps = tier_repeats(cfg, tier) if repeats is None else repeats
+    return store.states(db, tier, specs, reps, dataset_stamps(cfg, specs))
+
+
 def runs_to_do(cfg: Config, tier: str, device: str, tasks=None, resim=(), repeats=None) -> list[str]:
-    """Run ids of a device's plan not done yet (one array task each): no result with
-    ``repeats`` good repeats on the current data, and not timed out. Runs on datasets
-    about to be simulated again (``resim``) count as not done."""
+    """Run ids of a device's plan that need running (one array task each): to run or
+    needs re-run in the results database. Runs on datasets about to be simulated
+    again (``resim``) are included."""
+    from . import store
     from .planner import build_plan
-    from .runner import done_run_ids
 
     specs = build_plan(cfg, tier, tasks=tasks, device=device).specs
-    reps = int(cfg.sizes.get("repeats", 3) if repeats is None else repeats)
-    done = done_run_ids(results_dir(cfg, tier) / "results.jsonl", reps, dataset_stamps(cfg, specs))
-    return [s.run_id for s in specs if s.run_id not in done or s.dataset in set(resim)]
+    st = run_states(cfg, tier, specs, repeats)
+    todo = (store.TO_RUN, store.RERUN)
+    return [s.run_id for s in specs if st[s.run_id]["state"] in todo or s.dataset in set(resim)]
 
 
 def git_commit() -> str | None:
@@ -858,18 +914,35 @@ def cmd_collect(cfg: Config, args) -> int:
 
 
 def cmd_report(cfg: Config, args) -> int:
+    from . import store
     from .analysis.report import write_report
     from .planner import build_plan
 
-    src = Path(args.results) if args.results else results_dir(cfg, args.tier)
-    out = write_report(
-        cfg,
-        args.tier,
-        src,
-        Path(args.output) if args.output else REPO / "results" / args.tier,
-        include_invalid=args.include_invalid,
-        planned={s.run_id for s in build_plan(cfg, args.tier).specs},  # as `status` counts them
-    )
+    out_dir = Path(args.output) if args.output else REPO / "results" / args.tier
+    if args.results:  # a results directory given: its files, as they are
+        out = write_report(cfg, args.tier, Path(args.results), out_dir, include_invalid=args.include_invalid)
+    else:
+        # From the database: the done runs' measurements (their deciding attempt), and
+        # the runs not done, with their state and reason.
+        specs = build_plan(cfg, args.tier).specs
+        st = run_states(cfg, args.tier, specs)
+        done = [r for v in st.values() if v["state"] == store.DONE for r in v["records"]]
+        done = [r for r in done if r.get("status") != store.STARTED]
+        lbl = {s.run_id: s.label() for s in specs}
+        pending = [
+            {"run_id": rid, "run": lbl[rid], "state": v["state"], "reason": v["reason"]}
+            for rid, v in st.items()
+            if v["state"] != store.DONE
+        ]
+        out = write_report(
+            cfg,
+            args.tier,
+            results_dir(cfg, args.tier),
+            out_dir,
+            include_invalid=args.include_invalid,
+            records=done,
+            not_done=pending,
+        )
     print(f"report written: {out}")
     return 0
 
@@ -895,12 +968,13 @@ def cpu_target_mismatch(cfg: Config) -> str | None:
 def current_results(cfg: Config, tier: str, specs=None):
     """The tier's plan (or ``specs``, already planned), and the newest result of each
     planned run on current data."""
-    from .analysis.aggregate import load_records
+    from . import store
     from .monitor import latest_results
     from .planner import build_plan
 
     specs = build_plan(cfg, tier).specs if specs is None else specs
-    return specs, latest_results(specs, dataset_stamps(cfg, specs), load_records(results_dir(cfg, tier)))
+    recs = store.records(open_db(cfg, tier, slurm=False), tier)
+    return specs, latest_results(specs, dataset_stamps(cfg, specs), recs)
 
 
 def results_table(cfg: Config, tier: str = "S") -> tuple[str, int]:
@@ -953,12 +1027,10 @@ def status_text(
         ACTIVE,
         fmt_duration,
         job_summary,
-        label,
         now_running,
         slurm_jobs,
         submissions,
         tally,
-        verdict,
     )
     from .planner import build_plan
 
@@ -1022,25 +1094,17 @@ def status_text(
     out.append(f"  {'task':16s} {'dev':4s} " + " ".join(f"{c:>7s}" for c in cols))
     for (task, dev), c in sorted(counts.items()):
         out.append(f"  {task:16s} {dev:4s} " + " ".join(f"{c[k]:7d}" for k in cols))
-    bad = sorted(
-        (r for r in latest.values() if verdict(r) in ("failed", "invalid")),
-        key=lambda r: r.get("timestamp", ""),
-    )
-    if bad:
-        again = ", being run again" if active else ""
-        out.append(f"\nfailed or invalid ({len(bad)}{again}; `sksgpu logs --tier {tier}` for their logs):")
-        for r in bad[-8:]:
-            first = ""
-            if r.get("status") != "ok":
-                tail = [ln for ln in (r.get("error_tail") or "").splitlines() if ln.strip()]
-                errs = [ln for ln in tail if re.search(r"error|exception|failed|what\(\)", ln, re.I)]
-                first = (errs or tail or [""])[-1].strip()[:100]
-            else:
-                v = r.get("validation") or {}
-                resid = (v.get("data_residual") or {}).get("all")
-                first = f"amp err {v.get('amp_err_median')}, phase err {v.get('phase_err_median_deg')}"
-                first += f", data residual {resid}" if resid is not None else ""
-            out.append(f"  {r['run_id']}  {label(r)}  exit={r.get('exit_code')}  {first}")
+    from . import store
+
+    st = run_states(cfg, tier, specs)
+    rerun = [(rid, v) for rid, v in st.items() if v["state"] == store.RERUN]
+    if rerun:
+        lbl = {sp.run_id: sp.label() for sp in specs}
+        out.append(f"\nneeds re-run ({len(rerun)}; `sksgpu runs --tier {tier}` for every run's state):")
+        for rid, v in rerun[:12]:
+            out.append(f"  {rid}  {lbl[rid]}  {v['reason']}")
+        if len(rerun) > 12:
+            out.append(f"  ... {len(rerun) - 12} more")
     return "\n".join(out) + "\n", active, slurm_error
 
 
@@ -1078,6 +1142,50 @@ def cmd_status(cfg: Config, args) -> int:
     if text:
         with contextlib.suppress(OSError):
             (results_dir(cfg, args.tier) / "status.md").write_text("```\n" + text + "```\n")
+    return 0
+
+
+def cmd_runs(cfg: Config, args) -> int:
+    """Every planned run's state and the reason for it, from the results database."""
+    from .planner import build_plan
+
+    specs = build_plan(cfg, args.tier, device=args.device).specs
+    st = run_states(cfg, args.tier, specs)
+    want = (args.state or "").replace("-", " ")
+    rows = [(s, st[s.run_id]) for s in specs if not want or st[s.run_id]["state"] == want]
+    for s, v in rows:
+        print(f"  {s.run_id}  {v['state']:13s} {s.label()}  {v['reason']}")
+    counts: dict[str, int] = {}
+    for v in st.values():
+        counts[v["state"]] = counts.get(v["state"], 0) + 1
+    print(f"\n{len(rows)} shown; " + ", ".join(f"{n} {k}" for k, n in sorted(counts.items())))
+    return 0
+
+
+def cmd_mark(cfg: Config, args) -> int:
+    """Record a decision on runs: re-run them, skip them, or clear an earlier mark."""
+    from . import store
+    from .planner import build_plan
+
+    known = {s.run_id for s in build_plan(cfg, args.tier).specs}
+    unknown = [r for r in args.run_ids if r not in known]
+    if unknown:
+        print(f"not runs of tier {args.tier}: {', '.join(unknown)}")
+        return 1
+    action = "rerun" if args.rerun else ("skip" if args.skip else "clear")
+    store.mark(store.connect(cfg), args.tier, args.run_ids, action, args.reason or "")
+    print(f"marked {len(args.run_ids)} runs: {action}" + (f" ({args.reason})" if args.reason else ""))
+    return 0
+
+
+def cmd_import(cfg: Config, args) -> int:
+    """Load result-file lines the database doesn't have (results from before the
+    database, or writes that failed)."""
+    from . import store
+
+    db = store.connect(cfg)
+    n = store.import_files(db, results_dir(cfg, args.tier), args.tier)
+    print(f"{n} new records loaded into {store.ledger_path(cfg)}")
     return 0
 
 
@@ -1294,6 +1402,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--jobs", help="follow these job ids (comma-separated) instead of the last submission")
 
     tiered("results", cmd_results, "every run's latest result: dataset, status, wall time")
+
+    sp = tiered("runs", cmd_runs, "every run's state (done, needs re-run, ...) and why")
+    sp.add_argument("--state", help="only runs in this state (e.g. needs-re-run, to-run, final)")
+    sp.add_argument("--device", choices=["cpu", "gpu"])
+
+    sp = tiered("mark", cmd_mark, "record a decision on runs: re-run, skip, or clear")
+    sp.add_argument("run_ids", nargs="+")
+    g = sp.add_mutually_exclusive_group(required=True)
+    g.add_argument("--rerun", action="store_true")
+    g.add_argument("--skip", action="store_true")
+    g.add_argument("--clear", action="store_true")
+    sp.add_argument("--reason", default="")
+
+    tiered("import", cmd_import, "load result files the results database doesn't have yet")
 
     sp = tiered("logs", cmd_logs, "the end of each failed or invalid run's log")
     sp.add_argument("run_ids", nargs="*", help="these runs instead (any status)")
