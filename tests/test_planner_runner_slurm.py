@@ -274,10 +274,10 @@ def test_smoke_table_counts_only_the_latest_current_runs(cfg, env_dirs, monkeypa
 def test_results_on_older_data_are_not_done(tmp_path):
     f = tmp_path / "r.jsonl"
     recs = [
-        {"run_id": "a", "status": "ok", "warmup": False, "dataset_stamp": "old"},
-        {"run_id": "b", "status": "ok", "warmup": False, "dataset_stamp": "new"},
-        {"run_id": "c", "status": "ok", "warmup": False},  # no dataset
-        {"run_id": "d", "status": "ok", "warmup": False, "valid": False},  # wrong answer: run again
+        {"run_id": "a", "status": "ok", "warmup": False, "repeat": 0, "dataset_stamp": "old"},
+        {"run_id": "b", "status": "ok", "warmup": False, "repeat": 0, "dataset_stamp": "new"},
+        {"run_id": "c", "status": "ok", "warmup": False, "repeat": 0},  # no dataset
+        {"run_id": "d", "status": "ok", "warmup": False, "repeat": 0, "valid": False},  # wrong: run again
     ]
     f.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
     assert done_run_ids(f, 1, {"a": "new", "b": "new"}) == {"b", "c"}
@@ -434,3 +434,21 @@ def test_budget_never_passes_the_slurm_limit(tmp_path, cfg, monkeypatch):
     t0 = _time.monotonic()
     recs = execute(spec, ctx, {})
     assert recs[-1]["status"] == "timeout" and _time.monotonic() - t0 < 30
+
+
+def test_done_needs_an_attempt_to_reach_its_last_repeat(tmp_path):
+    f = tmp_path / "r.jsonl"
+
+    def rec(rid, repeat, **kw):
+        return {"run_id": rid, "status": "ok", "warmup": repeat < 0, "repeat": repeat, **kw}
+
+    recs = [
+        # Two attempts each killed during the last repeat's validation: 4 good repeats
+        # in all, but neither attempt got through. Not done.
+        rec("killed", -1), rec("killed", 0), rec("killed", 1),
+        rec("killed", -1), rec("killed", 0), rec("killed", 1),
+        rec("whole", -1), rec("whole", 0), rec("whole", 1), rec("whole", 2),  # done
+        {"run_id": "slow", "status": "timeout", "warmup": True, "repeat": -1},  # done: a result
+    ]  # fmt: skip
+    f.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
+    assert done_run_ids(f, 3) == {"whole", "slow"}

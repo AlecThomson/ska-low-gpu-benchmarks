@@ -338,13 +338,16 @@ class RunContext:
 
 
 def done_run_ids(results_file: Path, repeats: int, stamps: dict[str, str | None] | None = None) -> set[str]:
-    """Run ids already measured successfully (and not found invalid) ``repeats`` times.
+    """Run ids whose last attempt got through: its final repeat (``repeats - 1``) ran,
+    passed (or had no verdict) and was recorded, or it timed out. Repeats don't add
+    up across attempts: an attempt killed before its final repeat's record (e.g. by
+    Slurm during validation) leaves the run to do again.
 
     ``stamps`` maps run ids to the current version of their dataset: a result
     counts only if it was measured on that version, so re-simulated data (e.g.
     with other corruption settings) are run again."""
     stamps = stamps or {}
-    counts: dict[str, int] = {}
+    done: set[str] = set()
     files = [results_file] if results_file.is_file() else []
     files += [f for f in results_file.parent.glob("*.jsonl") if f != results_file]
     for f in files:
@@ -356,11 +359,14 @@ def done_run_ids(results_file: Path, repeats: int, stamps: dict[str, str | None]
                     continue
                 # Invalid results (wrong answer) are run again, like failures. A timeout
                 # is final: the run takes longer than its budget, and would again.
-                if r.get("status") == "timeout":
-                    counts[rid] = repeats
-                elif r.get("status") == "ok" and not r.get("warmup") and r.get("valid") is not False:
-                    counts[rid] = counts.get(rid, 0) + 1
-    return {k for k, v in counts.items() if v >= repeats}
+                if r.get("status") == "timeout" or (
+                    r.get("status") == "ok"
+                    and not r.get("warmup")
+                    and r.get("valid") is not False
+                    and int(r.get("repeat", -1)) >= repeats - 1
+                ):
+                    done.add(rid)
+    return done
 
 
 def _time_wrapper() -> list[str]:

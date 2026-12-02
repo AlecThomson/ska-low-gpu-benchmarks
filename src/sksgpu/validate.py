@@ -218,16 +218,38 @@ def compare_model_vis(
     return {"rel_rms_diff": rel, "rows": int(n)}
 
 
-def _rows(ms: Path, column: str = "DATA"):
+def _rows(ms: Path, column: str = "DATA", rows: np.ndarray | None = None):
+    """TIME, ANTENNA1, ANTENNA2 and ``column``, of every row or only ``rows``."""
     from casacore.tables import table
 
     with table(str(ms), ack=False) as t:
+        sel = t.selectrows([int(r) for r in rows]) if rows is not None else t
         return (
-            t.getcol("TIME"),
-            t.getcol("ANTENNA1"),
-            t.getcol("ANTENNA2"),
-            t.getcol(column),
+            sel.getcol("TIME"),
+            sel.getcol("ANTENNA1"),
+            sel.getcol("ANTENNA2"),
+            sel.getcol(column),
         )
+
+
+MAX_SAMPLES = 2_000_000  # visibilities (rows x channels) a data residual looks at
+
+
+def sample_rows(ms: Path, max_samples: int | None = None) -> np.ndarray:
+    """Cross-correlation rows to judge a solution on: all of them, or a fixed random
+    sample (seeded, sorted) of at most ``max_samples`` / channels rows, spread over
+    baselines and time. A median needs no more, and memory stays ~1 GB however big
+    the dataset (all of aa2_sub18_all is >100 GB in this arithmetic)."""
+    from casacore.tables import table
+
+    with table(str(ms), ack=False) as t:
+        cross = np.flatnonzero(t.getcol("ANTENNA1") != t.getcol("ANTENNA2"))
+    with table(str(Path(ms) / "SPECTRAL_WINDOW"), ack=False) as spw:
+        n_chan = max(1, len(spw.getcell("CHAN_FREQ", 0)))
+    n = max(1, (max_samples or MAX_SAMPLES) // n_chan)
+    if cross.size <= n:
+        return cross
+    return np.sort(np.random.default_rng(0).choice(cross, n, replace=False))
 
 
 def uv_lambda(ms: Path, keep: np.ndarray | None = None) -> np.ndarray:
@@ -253,13 +275,14 @@ def substation_mask(ms: Path) -> np.ndarray:
     return n < n.max()
 
 
-def true_model(data_ms: Path, truth_path: Path):
-    """Cross-correlation rows of the noiseless data and the true model V = G_p^-1 D G_q^-H.
+def true_model(data_ms: Path, truth_path: Path, rows: np.ndarray | None = None):
+    """Cross-correlation rows (all, or only ``rows``) of the data and the true model
+    V = G_p^-1 D G_q^-H.
 
     Returns (time, antenna1, antenna2, data as (rows, chan, 2, 2), model likewise)."""
     truth = np.load(truth_path)
     gains, interval, times = truth["gains"], int(truth["interval"]), truth["times"]
-    t, a1, a2, d = _rows(data_ms)
+    t, a1, a2, d = _rows(data_ms, rows=rows)
     cross = a1 != a2
     t, a1, a2, d = t[cross], a1[cross], a2[cross], d[cross]
     d = d.reshape(*d.shape[:2], 2, 2)
@@ -282,12 +305,9 @@ def data_residual(est: np.ndarray, data_ms: Path, truth_path: Path, uv_min_lambd
     type; the shorter, excluded ones are reported as ``excluded``. The true gains
     give ~0. A solution that differs from the truth but reproduces the data as
     well is an equivalent one (a degeneracy), not a wrong one."""
-    t, a1, a2, d, v = true_model(data_ms, truth_path)
-    from casacore.tables import table
-
-    with table(str(data_ms), ack=False) as tab:
-        cross = tab.getcol("ANTENNA1") != tab.getcol("ANTENNA2")
-    used = uv_lambda(data_ms, cross) >= uv_min_lambda  # (rows, chan)
+    rows = sample_rows(data_ms)  # cross-correlations only: true_model keeps them all
+    t, a1, a2, d, v = true_model(data_ms, truth_path, rows)
+    used = uv_lambda(data_ms, rows) >= uv_min_lambda  # (rows, chan)
     if est.ndim == 5 and est.shape[2] != d.shape[1]:
         est = np.nanmean(est, axis=2)  # solutions over channel blocks: their mean
     elif est.ndim == 4:
@@ -318,7 +338,7 @@ def data_residual(est: np.ndarray, data_ms: Path, truth_path: Path, uv_min_lambd
         out,
         key=lambda k: out[k]["all"] if out[k]["all"] is not None and np.isfinite(out[k]["all"]) else np.inf,
     )
-    return {"orientation": best, "uv_min_lambda": uv_min_lambda, **out[best]}
+    return {"orientation": best, "uv_min_lambda": uv_min_lambda, "rows_sampled": int(len(rows)), **out[best]}
 
 
 def check_model(spec: dict, values: dict) -> dict:

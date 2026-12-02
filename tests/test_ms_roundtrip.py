@@ -273,3 +273,33 @@ def test_data_residual_judges_only_the_baselines_above_the_uv_cut(tmp_path):
     assert data_residual(per_chan, ms, gains, uv_min_lambda=250.0)["all"] < 1e-5
     per_chan = np.stack([wrong(truth, 1), wrong(truth, 1, sign=-1)], axis=2)
     assert data_residual(per_chan, ms, gains, uv_min_lambda=250.0)["all"] > 0.05
+
+
+def test_data_residual_on_a_sample_of_rows(tmp_path, monkeypatch):
+    from casacore.tables import table
+
+    from sksgpu import validate
+
+    ms = tmp_path / "data.ms"
+    _make_ms(ms, _model(), n_time=8)
+    rng = np.random.default_rng(0)
+    with table(str(ms), readonly=False, ack=False) as t:  # a polarised model, like a beam's
+        d = t.getcol("DATA")
+        t.putcol(
+            "DATA", (rng.standard_normal(d.shape) + 1j * rng.standard_normal(d.shape)).astype(np.complex64)
+        )
+    gains = tmp_path / "gains.npz"
+    corrupt_ms(ms, {"seed": 3, "gain_amp_sigma": 0.1, "gain_phase_sigma_deg": 30.0, "leakage_sigma": 0.02,
+                    "solution_interval_timesteps": 8}, gains)  # fmt: skip
+    truth = np.load(gains)["gains"]
+    assert validate.data_residual(truth, ms, gains)["rows_sampled"] == 8 * 3  # every cross-correlation
+    # Cap the sample at 10 rows (2 channels): a fixed, sorted subset, the same each time.
+    monkeypatch.setattr(validate, "MAX_SAMPLES", 20)
+    rows = validate.sample_rows(ms)
+    assert len(rows) == 10 and list(rows) == sorted(set(rows))
+    assert list(rows) == list(validate.sample_rows(ms))
+    bad = truth.copy()
+    bad[:, 1:] = bad[:, 1:] @ np.diag(np.exp([0.24j, -0.24j]))  # wrong on every baseline
+    exact = validate.data_residual(truth, ms, gains)
+    assert exact["rows_sampled"] == 10 and exact["all"] < 1e-5
+    assert validate.data_residual(bad, ms, gains)["all"] > 0.05
