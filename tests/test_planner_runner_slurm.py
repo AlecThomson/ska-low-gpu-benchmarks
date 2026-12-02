@@ -452,3 +452,13 @@ def test_done_needs_an_attempt_to_reach_its_last_repeat(tmp_path):
     ]  # fmt: skip
     f.write_text("\n".join(json.dumps(r) for r in recs) + "\n")
     assert done_run_ids(f, 3) == {"whole", "slow"}
+
+
+def test_a_long_run_is_measured_once(tmp_path, cfg):
+    slow = cfg.with_overrides({"tools": {"cluster": {"long_run_s": 0.1}}})
+    spec = RunSpec("unit", "python", "cpu", {"n": 4}, [sys.executable, "-c", "import time; time.sleep(0.3)"])
+    ctx = RunContext(cfg=slow, results_file=tmp_path / "r.jsonl", log_dir=tmp_path / "logs",
+                     work_dir=tmp_path / "work", repeats=3, warmup=1)  # fmt: skip
+    recs = execute(spec, ctx, {})
+    assert len(recs) == 1 and recs[0]["measured_once"] and not recs[0]["warmup"] and recs[0]["repeat"] == 2
+    assert spec.run_id in done_run_ids(ctx.results_file, 3)

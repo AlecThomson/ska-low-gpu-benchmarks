@@ -583,6 +583,11 @@ def execute(
                 )
                 lf.write(f"\n[sksgpu] killed: the run {what}\n")
         wall = time.perf_counter() - t0
+        # A long run is measured once: if its first execution took longer than
+        # cluster.long_run_s, that execution is the measurement (no warm-up, no repeats).
+        once = i == 0 and code == 0 and total > 1 and wall > float(cluster.get("long_run_s", 1800))
+        if once:
+            is_warmup = False
         e1 = rapl_energy_uj()
         load_after = loadavg_1m()
         text = log_file.read_text(errors="replace")
@@ -595,7 +600,8 @@ def execute(
             "variant": spec.variant,
             "params": spec.params,
             **(meta or {}),
-            "repeat": i - ctx.warmup,
+            "repeat": ctx.repeats - 1 if once else i - ctx.warmup,
+            "measured_once": once,
             "warmup": is_warmup,
             # A timeout is a result (the run takes longer than the budget), not a failure.
             "status": "ok" if code == 0 else ("timeout" if code == "timeout" else "failed"),
@@ -625,7 +631,7 @@ def execute(
             jpath = Path(spec.json_output.format_map(values))
             with contextlib.suppress(OSError, ValueError):
                 rec["json"] = json.loads(jpath.read_text())
-        if not is_warmup and i == total - 1 and code == 0 and spec.validate:
+        if not is_warmup and (i == total - 1 or once) and code == 0 and spec.validate:
             try:
                 rec["validation"] = validate.run(spec.validate, values)
                 ok = rec["validation"].get("ok")
@@ -652,6 +658,9 @@ def execute(
         if code != 0:
             log.error("run failed (exit %s); see %s", code, log_file)
             break  # no point repeating a failing command
+        if once:
+            log.info("%s took %.0f s: measured once", spec.run_id, wall)
+            break
     if ctx.work_dir and out_dir != log_dir and not ctx.keep_outputs:
         # Keep small outputs (setup logs, JSON, calibration solutions) next to the logs; drop the rest.
         for f in out_dir.glob("*"):
