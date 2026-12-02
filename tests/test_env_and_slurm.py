@@ -355,3 +355,25 @@ def test_run_id_runs_only_that_run(cfg, env_dirs, tmp_path, monkeypatch, capsys)
     assert out.count("[dry-run]") == 1 and rid in out
     with pytest.raises(ConfigError, match="not runs of tier S"):
         cli.run_plan(cfg, "S", device="cpu", dry_run=True, run_ids=["nope"])
+
+
+@pytest.mark.skipif(
+    __import__("importlib").util.find_spec("ska_ost_array_config") is None,
+    reason="needs ska-ost-array-config",
+)
+def test_tier_l_tasks_get_a_week(cfg, tmp_path, monkeypatch):
+    from sksgpu import cli
+
+    env = tmp_path / "t.env"
+    env.write_text(f"SKSGPU_SLURM_ACCOUNT=abc\nSKSGPU_DATA={tmp_path}/data\n")
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_DATA", "SKSGPU_SLURM_QOS_SMALL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(cli, "dataset_stamps", lambda c, s: {})
+    assert cli.main(["--env-file", str(env), "submit", "--tier", "L", "--step", "arrays", "--dry-run"]) == 0
+    jobs = tmp_path / "data" / "sksgpu" / "results" / "L" / "jobs"
+    for dev in ("cpu", "gpu"):
+        text = (jobs / f"sksgpu-L-{dev}.sbatch").read_text()
+        assert "#SBATCH --time=7-00:00:00" in text
+        assert "#SBATCH --cpus-per-task=64" in text and "#SBATCH --mem=450G" in text
+    # Tier M keeps the devices' 24 h, and L runs get 7 days less an hour.
+    assert cli.tier_limit_s(cfg, "L") == 601200 and cli.tier_limit_s(cfg, "M") == 82800
