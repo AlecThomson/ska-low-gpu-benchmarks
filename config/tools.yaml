@@ -106,6 +106,7 @@ cluster:
   # Time per run (warm-up + repeats); also capped at what the Slurm task has left,
   # so a run too slow for it is recorded as a timeout, never killed unrecorded.
   timeout_s: 82800            # 23 h, under the tasks' 24 h
+  long_run_s: 1800            # a run whose first execution takes longer is measured once (no warm-up/repeats)
   timeout_s_tiers: {S: 900}   # shorter per-run timeouts by tier (the smoke test)
   # A run whose processes together use more than this fraction of the job's
   # memory (Slurm --mem / the job's cgroup) is killed and recorded as
