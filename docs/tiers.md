@@ -31,7 +31,7 @@ and 0.849 s for every AA2 variant.
 ## S: smoke test
 
 Reference: `smoke` array, 282 kHz bandwidth, 27.2 s, 10 sources, analytic beam,
-256-pixel image, no noise, and the simulated sky is exactly the calibration model. 51 runs.
+256-pixel image, no noise, and the simulated sky is exactly the calibration model. 49 runs.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Size |
 |---|---|---|---|---|---|---|
@@ -56,7 +56,7 @@ one repeat.
 ## M: main benchmark
 
 Reference: `aa2_sub18_s`, 781 kHz bandwidth (one coarse channel), 120 s,
-1,000 sources, analytic beam, 4096-pixel image at 2″. 266 runs, 8 datasets,
+1,000 sources, analytic beam, 4096-pixel image at 2″. 246 runs, 8 datasets,
 86 GB.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Visibilities | Size |

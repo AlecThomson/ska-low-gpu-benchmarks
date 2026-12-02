@@ -4,13 +4,12 @@ dp3 / hyperdrive  predict + subtract the n_src-component model from DATA and
                   write a new MS (DP3 Predict operation=subtract vs hyperdrive
                   vis-subtract): the same predict-dominated workload, the
                   same I/O, CPU vs GPU.
-oskar             pure simulation (OSKAR's own station beam): CPU vs GPU.
-                  Only for beam in {none, analytic}, OSKAR's closest models.
+
+OSKAR isn't timed here: simulating from scratch isn't the pipeline's
+predict-and-subtract. It only simulates the datasets (`sksgpu sim`).
 """
 
 from __future__ import annotations
-
-import sys
 
 from . import (
     RunSpec,
@@ -106,48 +105,10 @@ def _hyperdrive(cfg, point, ds, device, variant) -> RunSpec:
     )
 
 
-def _oskar(cfg, point, ds, device) -> RunSpec:
-    gpu = device == "gpu"
-    return RunSpec(
-        task=TASK,
-        tool="oskar",
-        device=device,
-        params=base_params(point, ds),
-        argv=["oskar_sim_interferometer", "{out}/predict.ini"],
-        container="oskar",
-        dataset=None,  # OSKAR reads only the telescope model and sky
-        parser="oskar",
-        setup=[
-            [
-                sys.executable,
-                "-m",
-                "sksgpu.cli",
-                "oskar-ini",
-                "--dataset-params",
-                f"{ds.variant}:{point['bandwidth_hz']}:{point['duration_s']}",
-                "--sky",
-                f"{{sky_dir}}/cal_{point['n_src']}.osm",
-                "--ms",
-                "{out}/predict.ms",
-                "--beam",
-                point["beam"],
-                "--gpu" if gpu else "--cpu",
-                "-o",
-                "{out}/predict.ini",
-            ],
-            ["rm", "-rf", "{out}/predict.ms"],
-        ],
-        use_gpu=gpu,
-        validate={"kind": "exists", "paths": ["{out}/predict.ms/table.dat"]},
-    )
-
-
 def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
     out = []
     for dev in device_list:
         if dev == "cpu":
             out.append(_dp3(cfg, point, ds))
         out.append(_hyperdrive(cfg, point, ds, dev, "release"))  # kept in the run id as before
-        if point["beam"] in ("none", "analytic"):
-            out.append(_oskar(cfg, point, ds, dev))
     return out
