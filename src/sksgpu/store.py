@@ -233,6 +233,7 @@ def decide(
     stamp: str | None = None,
     slurm: dict[str, str] | None = None,
     mark_: dict | None = None,
+    limit_s: float | None = None,
 ) -> tuple[str, str, str | None]:
     """A run's (state, reason, deciding attempt) from its attempts' records.
 
@@ -262,7 +263,15 @@ def decide(
         None,
     )  # fmt: skip
     if timeout:
-        state, reason = FINAL, f"timed out after {float(timeout.get('wall_s') or 0) / 3600:.1f} h"
+        # A result only if the run had (close to) the time it's given now; one cut short
+        # by a shorter limit (e.g. a task queued with 6 h) is run again.
+        spent = sum(float(r.get("wall_s") or 0) for r in recs)
+        had = float(timeout.get("budget_s") or spent)
+        if limit_s and had < 0.9 * limit_s:
+            state = RERUN
+            reason = f"timed out at {spent / 3600:.1f} h, under the current limit ({limit_s / 3600:.3g} h)"
+        else:
+            state, reason = FINAL, f"timed out after {spent / 3600:.1f} h"
     elif failed:
         state, reason = RERUN, f"failed: {_first_error(failed)}"
     elif final and final.get("valid") is False:
@@ -287,9 +296,15 @@ def decide(
 
 
 def states(
-    db: sqlite3.Connection, tier: str, specs, repeats: int, stamps: dict | None = None
+    db: sqlite3.Connection,
+    tier: str,
+    specs,
+    repeats: int,
+    stamps: dict | None = None,
+    limit_s: float | None = None,
 ) -> dict[str, dict]:
-    """run id -> {state, reason, attempt, records (the deciding attempt's)} for a plan."""
+    """run id -> {state, reason, attempt, records (the deciding attempt's)} for a plan.
+    ``limit_s``: the time a run is given now (timeouts well short of it are re-run)."""
     stamps = stamps or {}
     by_run: dict[str, dict[str, list[dict]]] = {}
     for rec in records(db, tier, started=True):
@@ -305,6 +320,6 @@ def states(
         m = marks.get(s.run_id)
         m = None if m and m["action"] == "clear" else m
         attempts = by_run.get(s.run_id, {})
-        state, reason, att = decide(attempts, repeats, stamps.get(s.run_id), slurm, m)
+        state, reason, att = decide(attempts, repeats, stamps.get(s.run_id), slurm, m, limit_s)
         out[s.run_id] = {"state": state, "reason": reason, "attempt": att, "records": attempts.get(att, [])}
     return out

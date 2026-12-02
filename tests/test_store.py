@@ -129,3 +129,44 @@ def test_the_runner_stores_each_record_as_it_goes(tmp_path, cfg):
     assert len(stored) == len(recs) == 3 and {r["attempt"] for r in stored} == {"77"}
     # And the backup file has the same records.
     assert len((tmp_path / "r.jsonl").read_text().splitlines()) == 3
+
+
+def test_a_timeout_is_a_result_only_at_the_current_limit():
+    # Cut short at ~5.8 h by a task queued with 6 h, now that runs get 23 h: run again.
+    short = _attempts(_rec("r", "1", -1, status="timeout", wall_s=5.8 * 3600, budget_s=5.8 * 3600))
+    assert store.decide(short, 3, limit_s=23 * 3600)[:2] == (
+        store.RERUN,
+        "timed out at 5.8 h, under the current limit (23 h)",
+    )
+    # Old records have no budget: the time spent stands in for it.
+    old = _attempts(_rec("r", "1", -1, status="timeout", wall_s=5.8 * 3600))
+    assert store.decide(old, 3, limit_s=23 * 3600)[0] == store.RERUN
+    # Used (close to) the whole limit: final.
+    full = _attempts(_rec("r", "1", -1, status="timeout", wall_s=22.9 * 3600, budget_s=23 * 3600))
+    assert store.decide(full, 3, limit_s=23 * 3600)[:2] == (store.FINAL, "timed out after 22.9 h")
+
+
+def test_runs_state_filter_takes_hyphens_or_spaces(cfg, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from sksgpu import cli
+
+    class Spec:
+        def __init__(self, rid):
+            self.run_id = rid
+
+        def label(self):
+            return f"task/{self.run_id}"
+
+    specs = [Spec("a"), Spec("b"), Spec("c")]
+    monkeypatch.setattr("sksgpu.planner.build_plan", lambda *a, **k: SimpleNamespace(specs=specs))
+    st = {
+        "a": {"state": store.RERUN, "reason": "x"},
+        "b": {"state": store.TO_RUN, "reason": ""},
+        "c": {"state": store.DONE, "reason": ""},
+    }
+    monkeypatch.setattr(cli, "run_states", lambda *a, **k: st)
+    for want, shown in (("needs-re-run", "a"), ("needs re-run", "a"), ("to-run", "b"), ("done", "c")):
+        cli.cmd_runs(cfg, SimpleNamespace(tier="M", device=None, state=want))
+        out = capsys.readouterr().out
+        assert f"task/{shown}" in out and "1 shown" in out, want
