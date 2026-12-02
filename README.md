@@ -186,6 +186,27 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    uv run sksgpu logs --tier M
    ```
 
+   Every run's state (`to run`, `running`, `done`, `final` for a timeout,
+   `needs re-run`, `skipped`) and why, e.g. "killed by Slurm: OUT_OF_MEMORY
+   after repeat 1":
+
+   ```bash
+   uv run sksgpu runs --tier M --state needs-re-run
+   ```
+
+   Record a decision; `submit` follows it:
+
+   ```bash
+   uv run sksgpu mark --tier M <run id> ... --skip --reason "too slow at this size"
+   ```
+
+   Results go into one SQLite database (`storage.ledger`): each task writes
+   every result into it as it's measured, and `submit`, `status`, `runs`,
+   `logs` and `report` read it. Each task also writes its results to a file in
+   the results directory, as a backup; `sksgpu import --tier M` loads any the
+   database lacks (and is run by the commands above). `submit` submits exactly
+   the runs that are to run or need a re-run.
+
 7. Collect and report:
 
    ```bash
