@@ -111,6 +111,11 @@ cluster:
   # Task time limit per tier, overriding cpu/gpu.time (and the simulation's):
   # tier L's runs and datasets are the biggest; a week fits defq and gpu.
   time_tiers: {L: "7-00:00:00"}
+  # Cores and memory per tier for both CPU and GPU benchmark tasks (equal cores):
+  # tier L gets 64, all of a defq node (64 cores) and the most a GPU node (72 cores,
+  # 4 GPUs) can match, so one GPU task holds most of its node. Runs use every core
+  # their task has.
+  tier_resources: {L: {cpus_per_task: 64, mem: 450G}}
   # A run whose processes together use more than this fraction of the job's
   # memory (Slurm --mem / the job's cgroup) is killed and recorded as
   # exit_code "oom", so the job carries on with the next run.

@@ -372,6 +372,8 @@ def test_tier_l_tasks_get_a_week(cfg, tmp_path, monkeypatch):
     assert cli.main(["--env-file", str(env), "submit", "--tier", "L", "--step", "arrays", "--dry-run"]) == 0
     jobs = tmp_path / "data" / "sksgpu" / "results" / "L" / "jobs"
     for dev in ("cpu", "gpu"):
-        assert "#SBATCH --time=7-00:00:00" in (jobs / f"sksgpu-L-{dev}.sbatch").read_text()
+        text = (jobs / f"sksgpu-L-{dev}.sbatch").read_text()
+        assert "#SBATCH --time=7-00:00:00" in text
+        assert "#SBATCH --cpus-per-task=64" in text and "#SBATCH --mem=450G" in text
     # Tier M keeps the devices' 24 h, and L runs get 7 days less an hour.
     assert cli.tier_limit_s(cfg, "L") == 601200 and cli.tier_limit_s(cfg, "M") == 82800

@@ -304,8 +304,9 @@ def allocated_gpus(device: str) -> int:
 
 
 def threads_for(spec: RunSpec, cluster: dict) -> int:
+    """Threads for a run: every CPU its task was given (or ``host_threads``, if set)."""
     dev = cluster.get(spec.device) or {}
-    n = int(dev.get("host_threads") or dev.get("cpus_per_task") or available_cpus())
+    n = int(dev.get("host_threads") or available_cpus())
     return max(1, min(n, available_cpus()))
 
 
