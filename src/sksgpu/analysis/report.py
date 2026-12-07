@@ -150,6 +150,62 @@ def _kind(ref: str) -> str:
     return "commit" if re.fullmatch(r"[0-9a-f]{7,40}", ref or "") else "tag/release"
 
 
+def versions_data(records: list[dict]) -> dict:
+    """The versions tested, as data: tools (ref, kind, source, images), images (target,
+    build commit, flags) and the benchmark code's commits."""
+    images: dict[tuple, dict] = {}
+    for r in records:
+        b = r.get("build") or {}
+        if b.get("image"):
+            images[(b["image"], b.get("target", ""))] = b
+    tools: dict[str, dict] = {}
+    for (image, target), b in sorted(images.items()):
+        for tool, ref in (b.get("refs") or {}).items():
+            t = tools.setdefault(tool, {"refs": set(), "images": set()})
+            t["refs"].add(str(ref))
+            t["images"].add(f"{image}-{target}")
+    return {
+        "tools": [
+            {
+                "tool": tool,
+                "version": ", ".join(sorted(t["refs"])),
+                "kind": ", ".join(sorted({_kind(x) for x in t["refs"]})),
+                "source": SOURCES.get(tool, ""),
+                "images": ", ".join(sorted(t["images"])),
+            }
+            for tool, t in sorted(tools.items())
+        ],
+        "images": [
+            {
+                "image": i,
+                "target": tg,
+                "revision": b.get("revision", ""),
+                "cflags": b.get("cflags", ""),
+                "cuda_arch": b.get("cuda_arch", ""),
+            }
+            for (i, tg), b in sorted(images.items())
+        ],  # fmt: skip
+        "code": sorted({str(r["code_commit"]) for r in records if r.get("code_commit")}),
+    }
+
+
+def environment_data(runs: pd.DataFrame) -> list[dict]:
+    """Per device: CPU and GPU models and cores per run, for the dashboard's header."""
+    out = []
+    for dev in ("cpu", "gpu"):
+        sub = runs[runs["device"] == dev] if not runs.empty and "device" in runs else pd.DataFrame()
+        if sub.empty:
+            continue
+
+        def pick(c, sub=sub):
+            return ", ".join(sorted({str(x) for x in sub[c].dropna()})) if c in sub else ""
+
+        cores = sub["allocated_cpus"].dropna().median() if "allocated_cpus" in sub else None
+        out.append({"device": dev, "cpu": pick("cpu_model"), "gpu": pick("gpu_model") if dev == "gpu" else "",
+                    "cores": None if cores is None or cores != cores else int(cores)})  # fmt: skip
+    return out
+
+
 def versions_section(records: list[dict]) -> str:
     """Exactly what was tested: each tool's source ref as built into the images the
     runs used (their /opt/sksgpu-build.json), the images (target, the commit of this
@@ -483,4 +539,11 @@ def write_report(
             )
     path = out_dir / "summary.md"
     path.write_text("".join(md))
+    # The shareable dashboard, from the same tables.
+    from .dashboard import dashboard_data, write_dashboard
+
+    write_dashboard(
+        out_dir,
+        dashboard_data(tier, points, speed, best, versions_data(records), not_done, environment_data(runs)),
+    )
     return path

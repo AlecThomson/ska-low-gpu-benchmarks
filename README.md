@@ -214,8 +214,15 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    ```
 
    ```bash
-   uv run sksgpu report --tier M             # results/M/summary.md, CSVs and plots
+   uv run sksgpu report --tier M             # results/M/summary.md, CSVs, plots and dashboard.html
    ```
+
+   `results/M/dashboard.html` is one self-contained page to share: headline
+   numbers per task first, then scaling along each sweep axis, an explorer of
+   every CPU/GPU pair (same tool, or fastest tool per device) with each run's
+   details, the runs not done and why, and the versions tested. Open it in a
+   browser (the charts load Plotly from a CDN), send it, or publish it anywhere
+   static.
 
 CPU and GPU runs get the same number of cores (32); GPU runs also get one GPU.
 The report gives each speedup in wall time and the allocations (cores, GPUs,
