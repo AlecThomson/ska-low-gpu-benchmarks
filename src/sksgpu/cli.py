@@ -956,7 +956,14 @@ def cmd_report(cfg: Config, args) -> int:
             records=done,
             not_done=pending,
         )
-    print(f"report written: {out}")
+    print(f"report written to {out.parent}:")
+    print(f"  {out.name:24s} the report (Markdown)")
+    print(f"  {'dashboard.html':24s} the shareable page: one self-contained file (charts need internet)")
+    csvs = sorted(p.name for p in out.parent.glob("*.csv"))
+    if csvs:
+        print(f"  {'*.csv':24s} the tables: {', '.join(csvs)}")
+    if (out.parent / "plots").is_dir():
+        print(f"  {'plots/':24s} the report's plots")
     return 0
 
 

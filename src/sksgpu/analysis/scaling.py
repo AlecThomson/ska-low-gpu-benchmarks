@@ -18,7 +18,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .aggregate import AXIS_COLUMNS, break_even_gpu_cores
+from .aggregate import AXIS_COLUMNS, gpu_worth
 
 
 def work_terms(task: str, p: dict) -> dict[str, float]:
@@ -214,8 +214,6 @@ def project(
                     row["cpu_core_hours"] = row["cpu_hours"] * cc
                     row["gpu_core_hours"] = row["gpu_hours"] * gc
                     row["gpu_gpu_hours"] = row["gpu_hours"] * g
-                    row["break_even_gpu_cores"] = break_even_gpu_cores(
-                        row["cpu_hours"], cc, row["gpu_hours"], gc, g
-                    )
+                    row["gpu_worth_cores"] = gpu_worth(row["cpu_hours"], cc, row["gpu_hours"], gc, g)
             rows.append(row)
     return pd.DataFrame(rows)

@@ -34,6 +34,66 @@ AXIS_X = {
     "pixel_scale_arcsec": ("pixel_scale_arcsec", "pixel scale [arcsec]"),
 }
 
+# What each task measures (the tools come from the results).
+TASKS = {
+    "calibrate": "Direction-independent gain calibration: predict the sky model's visibilities "
+    "(with the station beam) and solve for full-Jones gains per station, per solution interval and "
+    "channel, on baselines over 250 wavelengths.",
+    "predict": "Predict the sky model's visibilities (with the station beam) and subtract them "
+    "from the data, writing a new Measurement Set.",
+    "gridding": "Make a dirty image from the visibilities with WSClean (no deconvolution): "
+    "gridding and FFT, including reading the data.",
+    "degridding": "Predict visibilities from a model image with WSClean (FFT and degridding), "
+    "including writing them.",
+    "gridding_aterm": "Gridding with the station beam applied as A-terms (IDG).",
+    "kernel": "The gridding kernel alone, on visibilities already in memory (no file I/O).",
+    "io": "Read every visibility of a dataset once: the I/O floor.",
+    "beam_element": "Evaluate the antenna element pattern for N directions.",
+    "beam_station": "Evaluate the station beam (all elements, beamformed) for N directions.",
+}
+
+# What each array is (config/array.yaml).
+ARRAYS = {
+    "aa2": "AA2: 68 full SKA-Low stations (38 m, 256 antennas each)",
+    "aa2_sub18_s": "AA2 with the 16 stations of clusters S8-S10 each split into 4 substations "
+    "of ~18 m: 116 stations",
+    "aa2_sub12_s": "AA2 with the 16 stations of clusters S8-S10 each split into 9 substations "
+    "of ~12 m: 196 stations",
+    "aa2_sub18_all": "AA2 with every station split into 4 substations of ~18 m: 272 stations",
+    "smoke": "Smoke test: 3 full stations and 8 substations",
+    "smoke_nosub": "Smoke test: 5 full stations",
+}
+
+DATASET_FIELDS = (
+    "dataset", "array", "n_station", "n_baseline", "max_baseline_m", "n_chan", "channel_width_hz",
+    "bandwidth_hz", "n_time", "integration_s", "duration_s", "n_vis",
+)  # fmt: skip
+
+
+def dataset_rows(points: pd.DataFrame) -> list[dict]:
+    """One row per dataset the runs used, with what it is."""
+    if points is None or points.empty or "dataset" not in points:
+        return []
+    cols = [c for c in DATASET_FIELDS if c in points.columns]
+    ds = points[points["dataset"].notna()][cols].drop_duplicates("dataset").sort_values("dataset")
+    out = _rows(ds)
+    for r in out:
+        r["array_description"] = ARRAYS.get(r.get("array"), "")
+    return out
+
+
+def task_rows(points: pd.DataFrame) -> list[dict]:
+    """Each task: what it measures, and the tools run on each device."""
+    tasks = sorted(set(points["task"])) if points is not None and not points.empty else []
+    out = []
+    for t in tasks:
+        sub = points[points["task"] == t]
+        tools = {d: sorted(set(sub[sub["device"] == d]["tool"])) for d in ("cpu", "gpu")}
+        out.append({"task": t, "what": TASKS.get(t, ""), "cpu_tools": ", ".join(tools["cpu"]),
+                    "gpu_tools": ", ".join(tools["gpu"])})  # fmt: skip
+    return out
+
+
 RUN_FIELDS = (
     "run_id", "task", "tool", "device", "dataset", "array", "n_src", "beam", "image_size",
     "pixel_scale_arcsec", "epsilon", "n_dir", "n_station", "n_baseline", "n_chan", "n_time", "n_vis",
@@ -95,8 +155,8 @@ def run_rows(points: pd.DataFrame) -> list[dict]:
 
 
 def headline(speed: pd.DataFrame, best: pd.DataFrame, low: float = 32.0) -> dict:
-    """Per task: pair counts, median speedup and w* (same tool; fastest per device), the
-    best pair; and the pairs with w* below ``low``. Numbers from the tables only."""
+    """Per task: pair counts, median speedup and GPU worth (same tool; fastest per device),
+    the best pair; and the pairs where a GPU is worth fewer than ``low`` cores."""
     tasks = sorted(set(speed.get("task", pd.Series(dtype=str))) | set(best.get("task", pd.Series(dtype=str))))
     cards = []
     for t in tasks:
@@ -111,25 +171,25 @@ def headline(speed: pd.DataFrame, best: pd.DataFrame, low: float = 32.0) -> dict
         if not b.empty:
             r = b.loc[b["speedup"].idxmax()]
             top = {k: _clean(r.get(k)) for k in ("cpu_tool", "gpu_tool", "speedup", "dataset", "n_src", "beam",
-                                                  "image_size", "break_even_gpu_cores")}  # fmt: skip
+                                                  "image_size", "gpu_worth_cores")}  # fmt: skip
         cards.append({
             "task": t,
-            "same_pairs": len(s), "same_speedup": med(s, "speedup"), "same_w": med(s, "break_even_gpu_cores"),
-            "best_pairs": len(b), "best_speedup": med(b, "speedup"), "best_w": med(b, "break_even_gpu_cores"),
+            "same_pairs": len(s), "same_speedup": med(s, "speedup"), "same_w": med(s, "gpu_worth_cores"),
+            "best_pairs": len(b), "best_speedup": med(b, "speedup"), "best_w": med(b, "gpu_worth_cores"),
             "top": top,
         })  # fmt: skip
     flagged = []
-    if not speed.empty and "break_even_gpu_cores" in speed:
-        for (t, tool), g in speed[speed["break_even_gpu_cores"] < low].groupby(["task", "tool"]):
+    if not speed.empty and "gpu_worth_cores" in speed:
+        for (t, tool), g in speed[speed["gpu_worth_cores"] < low].groupby(["task", "tool"]):
             flagged.append({"task": t, "pair": f"{tool} (same tool)", "n": len(g),
                             "speedup": _clean(float(g["speedup"].median())),
-                            "w": _clean(float(g["break_even_gpu_cores"].median()))})  # fmt: skip
-    if not best.empty and "break_even_gpu_cores" in best:
-        low_b = best[best["break_even_gpu_cores"] < low]
+                            "w": _clean(float(g["gpu_worth_cores"].median()))})  # fmt: skip
+    if not best.empty and "gpu_worth_cores" in best:
+        low_b = best[best["gpu_worth_cores"] < low]
         for (t, ct, gt), g in low_b.groupby(["task", "cpu_tool", "gpu_tool"]):
             flagged.append({"task": t, "pair": f"{ct} (CPU) vs {gt} (GPU)", "n": len(g),
                             "speedup": _clean(float(g["speedup"].median())),
-                            "w": _clean(float(g["break_even_gpu_cores"].median()))})  # fmt: skip
+                            "w": _clean(float(g["gpu_worth_cores"].median()))})  # fmt: skip
     return {"cards": cards, "flagged": flagged, "low": low}
 
 
@@ -153,6 +213,8 @@ def dashboard_data(
         "versions": _clean(versions or {}),
         "environment": _clean(environment or []),
         "axes": {k: {"col": c, "label": lbl} for k, (c, lbl) in AXIS_X.items()},
+        "datasets": dataset_rows(points),
+        "tasks": task_rows(points),
     }
 
 
@@ -205,6 +267,7 @@ button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 #detail{background:var(--panel);border:1px solid var(--accent);border-radius:10px;padding:12px;margin-top:12px;display:none}
 #detail pre{white-space:pre-wrap;font-size:.8rem;margin:0}
 .kv{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:.85rem}
+#tasks td:nth-child(2),#datasets td:nth-child(2){white-space:normal;min-width:260px}
 .chip{display:inline-block;background:var(--chip);border-radius:999px;padding:0 8px;font-size:.8rem;margin:1px}
 </style>
 </head>
@@ -214,7 +277,7 @@ button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 <h1>SKA-Low GPU vs CPU benchmarks: tier <span id="tier"></span></h1>
 <div class="muted small" id="meta"></div>
 </header>
-<nav><a href="#headline">Headline</a><a href="#scaling">Scaling</a><a href="#explorer">Explorer</a><a href="#notdone">Not done</a><a href="#versions">Versions</a><a href="#method">Method</a>
+<nav><a href="#headline">Headline</a><a href="#measured">What's measured</a><a href="#scaling">Scaling</a><a href="#explorer">Explorer</a><a href="#notdone">Not done</a><a href="#versions">Versions</a><a href="#method">Method</a>
 <button id="theme" class="small" title="light / dark">◐</button></nav>
 
 <section id="headline"><h2>Headline numbers</h2>
@@ -222,6 +285,12 @@ button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 <div class="cards" id="cards"></div>
 <h3 class="small">Pairs where one GPU is worth fewer than <span id="lowval"></span> cores</h3>
 <div class="scroll" style="max-height:300px"><table id="flagged"></table></div>
+</section>
+
+<section id="measured"><h2>What's measured</h2>
+<h3 class="small">Tasks</h3><div class="scroll" style="max-height:420px"><table id="tasks"></table></div>
+<h3 class="small">Datasets</h3><p class="small muted">Simulated SKA-Low observations at 140 MHz. A dataset's name is its array, channels (ch) and timesteps (t).</p>
+<div class="scroll" style="max-height:420px"><table id="datasets"></table></div>
 </section>
 
 <section id="scaling"><h2>Scaling</h2>
@@ -252,7 +321,7 @@ button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 <ul class="small">
 <li>CPU and GPU runs get the same number of cores; the GPU run adds one GPU. Each run is a warm-up plus repeats (median shown), or measured once if its first execution is long.</li>
 <li>Times are whole-run wall times: container start, data I/O and the tool's work.</li>
-<li><b>No price is applied to a GPU.</b> <i>w*</i> = (cpu_s × cpu_cores − gpu_s × gpu_cores) / (gpu_s × gpus): the GPU run is the cheaper one for any GPU priced below <i>w*</i> core-hours per hour; negative means the CPU run is cheaper even with a free GPU.</li>
+<li><b>No price is applied to a GPU.</b> GPU worth = (cpu_s × cpu_cores − gpu_s × gpu_cores) / (gpu_s × gpus) cores: what one GPU is worth, in cores, for that pair. If a GPU-hour costs you fewer core-hours than that, the GPU run is the cheaper one; negative means the CPU run is cheaper even with a free GPU.</li>
 <li>Runs not done (timeouts, failures) are listed separately and are not in the medians.</li>
 </ul></section>
 </main>
@@ -280,17 +349,27 @@ $('#theme').onclick = () => { const r=document.documentElement; r.dataset.theme 
 
 // Headline.
 const H = D.headline; $('#lowval').textContent = H.low;
-$('#wexplain').innerHTML = `Speedup is CPU time / GPU time. <i>w*</i>: one GPU (alongside the same cores) is worth <i>w*</i> cores; if a GPU-hour costs you less than <i>w*</i> core-hours, the GPU run is the cheaper way to the answer.`;
+$('#wexplain').innerHTML = `Speedup is CPU time / GPU time, with the same cores on both. <b>GPU worth</b>: how many cores one GPU is worth for the task (1 GPU = N cores). If a GPU-hour costs you fewer core-hours than that, the GPU run is the cheaper way to the answer.`;
+const taskWhat = Object.fromEntries((D.tasks||[]).map(t => [t.task, t.what]));
 const sign = v => v==null ? '' : (v>=0 ? 'pos' : 'neg');
+// "12× faster on the GPU" / "1.3× faster on the CPU", from a CPU/GPU time ratio.
+const faster = (s, small=false) => s==null ? '–' : (s>=1 ? `${fmt(s)}×${small?'':'<small>'} faster on the GPU${small?'':'</small>'}`
+                                                         : `${fmt(1/s)}×${small?'':'<small>'} faster on the CPU${small?'':'</small>'}`);
 $('#cards').innerHTML = H.cards.map(c => {
   const t = c.top ? `<div class="small muted">Best: ${esc(c.top.gpu_tool)} (GPU) ${fmt(c.top.speedup)}× over ${esc(c.top.cpu_tool)} (CPU)` +
     `${c.top.dataset ? ' on '+esc(c.top.dataset):''}${c.top.n_src!=null ? ', '+fmt(c.top.n_src)+' sources':''}${c.top.image_size!=null ? ', '+fmt(c.top.image_size)+' px':''}</div>` : '';
   return `<div class="card"><h3>${esc(c.task.replace('_',' '))}</h3>
-  <div class="big">${fmt(c.best_speedup)}<small>× median, fastest tools</small></div>
-  <div class="w">w* <b class="${sign(c.best_w)}">${fmt(c.best_w)}</b> cores · same tool ${fmt(c.same_speedup)}× (w* ${fmt(c.same_w)})</div>
-  <div class="small muted">${c.best_pairs} fastest-tool pairs · ${c.same_pairs} same-tool pairs</div>${t}</div>`;
+  <div class="small muted">${esc(taskWhat[c.task]||'')}</div>
+  <div class="big">${faster(c.best_speedup)}</div>
+  <div class="small">1 GPU is worth <b class="${sign(c.best_w)}">${fmt(c.best_w)}</b> cores</div>
+  <div class="small muted">Median over ${c.best_pairs} comparisons on identical inputs, each the fastest CPU tool vs the fastest GPU tool.</div>
+  <div class="small" style="margin-top:4px">Same tool on both: ${faster(c.same_speedup, true)}, 1 GPU = ${fmt(c.same_w)} cores (median of ${c.same_pairs})</div>${t}</div>`;
 }).join('');
-table('#flagged', ['task','pair','n','speedup','w'], H.flagged, {n:'pairs', speedup:'median speedup', w:'median w*'});
+table('#flagged', ['task','pair','n','speedup','w'], H.flagged, {n:'pairs', speedup:'median speedup', w:'GPU worth (cores), median'});
+table('#tasks', ['task','what','cpu_tools','gpu_tools'], D.tasks||[], {what:'what it measures', cpu_tools:'CPU tools', gpu_tools:'GPU tools'});
+table('#datasets', ['dataset','array_description','n_station','n_baseline','max_baseline_m','n_chan','channel_width_hz','bandwidth_hz','n_time','integration_s','duration_s','n_vis'],
+  D.datasets||[], {array_description:'array', n_station:'stations', n_baseline:'baselines', max_baseline_m:'longest baseline [m]', n_chan:'channels', channel_width_hz:'channel width [Hz]',
+  bandwidth_hz:'bandwidth [Hz]', n_time:'timesteps', integration_s:'integration [s]', duration_s:'duration [s]', n_vis:'visibilities'});
 
 // Generic table with sortable headers; rows clickable if onRow given.
 function table(sel, cols, rows, names={}, onRow=null) {
@@ -299,7 +378,7 @@ function table(sel, cols, rows, names={}, onRow=null) {
     const rs = rows.slice();
     if (sortCol) rs.sort((a,b) => { const x=a[sortCol], y=b[sortCol]; if (x==null) return 1; if (y==null) return -1; return (x>y?1:x<y?-1:0)*(asc?1:-1); });
     el.innerHTML = '<thead><tr>' + cols.map(c => `<th data-c="${c}">${esc(names[c]||c)}${sortCol===c?(asc?' ▲':' ▼'):''}</th>`).join('') + '</tr></thead><tbody>' +
-      (rs.length ? rs.map((r,i) => `<tr data-i="${rows.indexOf(r)}">` + cols.map(c => `<td class="${c.includes('w')&&typeof r[c]==='number'?sign(r[c]):''}">${esc(fmt(r[c]))}</td>`).join('') + '</tr>').join('')
+      (rs.length ? rs.map((r,i) => `<tr data-i="${rows.indexOf(r)}">` + cols.map(c => `<td class="${(c==='w'||c==='gpu_worth_cores')&&typeof r[c]==='number'?sign(r[c]):''}">${esc(fmt(r[c]))}</td>`).join('') + '</tr>').join('')
                  : `<tr><td colspan="${cols.length}" class="muted">none</td></tr>`) + '</tbody>';
     el.querySelectorAll('th').forEach(th => th.onclick = () => { const c=th.dataset.c; asc = sortCol===c ? !asc : true; sortCol=c; render(); });
     if (onRow) el.querySelectorAll('tbody tr[data-i]').forEach(tr => tr.onclick = () => onRow(rows[+tr.dataset.i]));
@@ -316,9 +395,9 @@ fillSel('#f-task', uniq(D.pairs.concat(D.best), 'task')); fillSel('#f-dataset', 
 function drawPairs() {
   const t=$('#f-task').value, ds=$('#f-dataset').value, bm=$('#f-beam').value, q=$('#f-text').value.toLowerCase();
   const rows = allPairs().filter(r => (!t||r.task===t)&&(!ds||r.dataset===ds)&&(!bm||r.beam===bm)&&(!q||JSON.stringify(r).toLowerCase().includes(q)));
-  const cols = mode==='same' ? ['task','tool','dataset','n_src','beam','image_size','cpu_s','gpu_s','speedup','break_even_gpu_cores']
-                             : ['task','dataset','n_src','beam','image_size','cpu_tool','cpu_s','gpu_tool','gpu_s','speedup','break_even_gpu_cores'];
-  table('#pairs', cols, rows, {break_even_gpu_cores:'w*', cpu_s:'CPU s', gpu_s:'GPU s'}, showDetail);
+  const cols = mode==='same' ? ['task','tool','dataset','n_src','beam','image_size','cpu_s','gpu_s','speedup','gpu_worth_cores']
+                             : ['task','dataset','n_src','beam','image_size','cpu_tool','cpu_s','gpu_tool','gpu_s','speedup','gpu_worth_cores'];
+  table('#pairs', cols, rows, {gpu_worth_cores:'GPU worth (cores)', cpu_s:'CPU s', gpu_s:'GPU s'}, showDetail);
 }
 ['#f-task','#f-dataset','#f-beam'].forEach(s => $(s).onchange = drawPairs); $('#f-text').oninput = drawPairs;
 $('#mode-same').onclick = () => { mode='same'; $('#mode-same').classList.add('on'); $('#mode-best').classList.remove('on'); drawPairs(); };
@@ -336,7 +415,7 @@ function showDetail(p) {
   const c = byId[p.cpu_run], g = byId[p.gpu_run];
   const d = $('#detail'); d.style.display='block';
   d.innerHTML = `<div style="display:flex;justify-content:space-between"><b>${esc(p.task)} · ${esc(p.dataset||'')} ${p.n_src!=null?'· '+fmt(p.n_src)+' sources':''} ${p.beam?'· '+esc(p.beam):''} ${p.image_size!=null?'· '+fmt(p.image_size)+' px':''}</b><button onclick="this.parentNode.parentNode.style.display='none'">close</button></div>
-  <p>Speedup <b>${fmt(p.speedup)}×</b> · w* <b class="${sign(p.break_even_gpu_cores)}">${fmt(p.break_even_gpu_cores)}</b> cores</p>
+  <p>Speedup <b>${fmt(p.speedup)}×</b> · 1 GPU = <b class="${sign(p.gpu_worth_cores)}">${fmt(p.gpu_worth_cores)}</b> cores</p>
   <div class="grid2">${runCard(c, 'CPU run')}${runCard(g, 'GPU run')}</div>`;
   d.scrollIntoView({behavior:'smooth', block:'nearest'});
 }

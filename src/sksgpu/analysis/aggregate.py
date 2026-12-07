@@ -55,7 +55,22 @@ def expand_beam_records(rec: dict) -> list[dict]:
         kind, model = key.split("/", 1)
         rows.append(
             {
-                **{k: rec[k] for k in ("run_id", "status", "valid", "host", "build", "versions") if k in rec},
+                **{
+                    k: rec[k]
+                    for k in (
+                        "run_id",
+                        "status",
+                        "valid",
+                        "host",
+                        "build",
+                        "versions",
+                        "allocated_cpus",
+                        "allocated_gpus",
+                        "code_commit",
+                        "attempt",
+                    )
+                    if k in rec
+                },  # fmt: skip
                 "task": f"beam_{kind}",
                 "tool": tool,
                 "device": device,
@@ -187,7 +202,7 @@ def points_frame(runs: pd.DataFrame, include_invalid: bool = False) -> pd.DataFr
 def add_allocation(points: pd.DataFrame) -> pd.DataFrame:
     """What each point was allocated and used, with no price attached: ``cores`` and
     ``gpus`` (from the job), and ``core_hours`` / ``gpu_hours`` (wall hours x each).
-    Readers apply their own price for a GPU-hour; see ``break_even_gpu_cores``."""
+    Readers apply their own price for a GPU-hour; see ``gpu_worth_cores``."""
     if points.empty:
         return points
     pts = points.copy()
@@ -201,11 +216,12 @@ def add_allocation(points: pd.DataFrame) -> pd.DataFrame:
     return pts
 
 
-def break_even_gpu_cores(cpu_s, cpu_cores, gpu_s, gpu_cores, gpus):
-    """The price of one GPU, in cores, at which the GPU run costs the same as the CPU
-    run: cpu_s x cpu_cores = gpu_s x (gpu_cores + gpus x w). The GPU run is cheaper
-    for any GPU priced below it; negative means it never is (the CPU run is cheaper
-    even with free GPUs)."""
+def gpu_worth(cpu_s, cpu_cores, gpu_s, gpu_cores, gpus):
+    """How many cores one GPU is worth for this pair: the GPU run (with the same cores)
+    takes gpu_s where the CPU run takes cpu_s, so cpu_s x cpu_cores = gpu_s x
+    (gpu_cores + gpus x worth). It's also the break-even price: if a GPU-hour costs
+    fewer core-hours than this, the GPU run is the cheaper one. Negative: the CPU run
+    is cheaper even with a free GPU."""
     if not gpu_s or not gpus:
         return None
     return (cpu_s * cpu_cores - gpu_s * gpu_cores) / (gpu_s * gpus)
@@ -245,7 +261,7 @@ def speedup_table(points: pd.DataFrame) -> pd.DataFrame:
                     "cpu_cores": r.get("cores_cpu"),
                     "gpu_cores": r.get("cores_gpu"),
                     "gpus": r.get("gpus_gpu"),
-                    "break_even_gpu_cores": break_even_gpu_cores(
+                    "gpu_worth_cores": gpu_worth(
                         r["wall_s_cpu"],
                         r.get("cores_cpu"),
                         r["wall_s_gpu"],
@@ -287,7 +303,7 @@ def best_speedup_table(points: pd.DataFrame) -> pd.DataFrame:
                 "cpu_cores": c.get("cores"),
                 "gpu_cores": g.get("cores"),
                 "gpus": g.get("gpus"),
-                "break_even_gpu_cores": break_even_gpu_cores(
+                "gpu_worth_cores": gpu_worth(
                     c["wall_s"], c.get("cores"), g["wall_s"], g.get("cores"), g.get("gpus")
                 ),
             }
