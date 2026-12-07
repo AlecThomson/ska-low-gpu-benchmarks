@@ -242,3 +242,41 @@ def test_headline_section_reports_medians_and_flags_low_break_even():
     assert "hyperdrive (same tool)" not in text  # w* = 256: not flagged
     assert "the same 32 cores" in plain_break_even(speed) and "free GPU" in plain_break_even(speed)
     assert "No CPU/GPU pairs yet" in headline_section(speed.iloc[0:0], best.iloc[0:0])
+
+
+def _dashboard_json(path):
+    import re
+
+    text = path.read_text()
+    blob = re.search(r'<script id="data" type="application/json">(.*?)</script>', text, re.S).group(1)
+    return text, json.loads(blob.replace("<\\/", "</"))
+
+
+def test_report_writes_a_dashboard(tmp_path, cfg, env_dirs):
+    from sksgpu.analysis.aggregate import add_allocation, best_speedup_table
+
+    recs = _records()
+    for r in recs:
+        r["allocated_cpus"] = 32
+        r["allocated_gpus"] = 1 if r["device"] == "gpu" else 0
+    res = tmp_path / "res"
+    res.mkdir()
+    (res / "results-all-0of1.jsonl").write_text("\n".join(json.dumps(r) for r in recs))
+    cfg2 = cfg.with_overrides({"projection": {"scenarios": {}}})
+    not_done = [
+        {"run_id": "x1", "run": "calibrate/dp3/cpu", "state": "final", "reason": "timed out after 23.0 h"}
+    ]
+    write_report(cfg2, "T", res, tmp_path / "out", not_done=not_done)
+    text, data = _dashboard_json(tmp_path / "out" / "dashboard.html")
+    # The page: every section, and the data it draws from (valid JSON: no NaN).
+    for section in ('id="headline"', 'id="scaling"', 'id="explorer"', 'id="notdone"', 'id="versions"'):
+        assert section in text
+    assert "NaN" not in text.split('<script id="data"')[1].split("</script>")[0]
+    pts = add_allocation(points_frame(runs_frame(recs)))
+    assert len(data["pairs"]) == len(speedup_table(pts)) and len(data["best"]) == len(best_speedup_table(pts))
+    # Each pair names its two runs, and both are in the page for the details panel.
+    ids = {r["run_id"] for r in data["runs"]}
+    assert all(p["cpu_run"] in ids and p["gpu_run"] in ids for p in data["pairs"])
+    card = data["headline"]["cards"][0]
+    assert card["task"] == "calibrate" and card["best_speedup"] > 5 and card["top"]["gpu_tool"]
+    assert data["not_done"] == not_done and data["environment"][0]["cores"] == 32

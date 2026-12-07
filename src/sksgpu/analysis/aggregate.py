@@ -236,6 +236,8 @@ def speedup_table(points: pd.DataFrame) -> pd.DataFrame:
                     **{c: r[c] for c in param_cols},
                     "n_baseline": r.get("n_baseline_cpu"),
                     "n_vis": r.get("n_vis_cpu"),
+                    "cpu_run": r.get("run_id_cpu"),
+                    "gpu_run": r.get("run_id_gpu"),
                     "cpu_s": r["wall_s_cpu"],
                     "gpu_s": r["wall_s_gpu"],
                     "speedup": r["wall_s_cpu"] / r["wall_s_gpu"],
@@ -275,6 +277,8 @@ def best_speedup_table(points: pd.DataFrame) -> pd.DataFrame:
             {
                 "task": keys[0],
                 **dict(zip(cols, keys[1:], strict=True)),
+                "cpu_run": c.get("run_id"),
+                "gpu_run": g.get("run_id"),
                 "cpu_tool": c["tool"],
                 "cpu_s": c["wall_s"],
                 "gpu_tool": g["tool"],
