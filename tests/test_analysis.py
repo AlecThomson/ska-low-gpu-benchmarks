@@ -80,7 +80,7 @@ def test_points_speedups_and_fits():
     sp = speedup_table(pts)
     assert np.allclose(sp["speedup"], 10 / 1.01, rtol=0.02)
     # No price: the break-even GPU price in cores, 32 x (speedup - 1) with equal cores.
-    assert np.allclose(sp["break_even_gpu_cores"], 32 * (sp["speedup"] - 1), rtol=1e-9)
+    assert np.allclose(sp["gpu_worth_cores"], 32 * (sp["speedup"] - 1), rtol=1e-9)
     assert "cost_speedup" not in sp
     fits = axis_fits(pts)
     slope = fits[(fits.axis == "n_src") & (fits.device == "cpu")]["slope"].iloc[0]
@@ -119,7 +119,7 @@ def test_projection_runs():
     }
     sc = {"repeats": {"n_subbands": 2, "calibrate": 3}}
     df = project(models, sc, base, {"AA2": 68, "AA*": 307}, {"cpu": (32.0, 0.0), "gpu": (32.0, 1.0)})
-    assert {"cpu_core_hours", "gpu_core_hours", "gpu_gpu_hours", "break_even_gpu_cores"} <= set(df.columns)
+    assert {"cpu_core_hours", "gpu_core_hours", "gpu_gpu_hours", "gpu_worth_cores"} <= set(df.columns)
     assert set(df["array"]) == {"AA2", "AA*"}
     row = df[df.array == "AA2"].iloc[0]
     assert row["speedup"] > 5
@@ -220,7 +220,7 @@ def test_best_per_device_picks_the_fastest_tool_on_each():
     assert (r.cpu_tool, r.cpu_s, r.gpu_tool, r.gpu_s) == ("hyperdrive", 50.0, "hyperdrive", 5.0)
     assert r.speedup == 10.0
     # w* = (cpu_s x cpu_cores - gpu_s x gpu_cores) / (gpu_s x gpus) = (1600 - 160) / 5.
-    assert r.break_even_gpu_cores == (50 * 32 - 5 * 32) / 5
+    assert r.gpu_worth_cores == (50 * 32 - 5 * 32) / 5
 
 
 def test_headline_section_reports_medians_and_flags_low_break_even():
@@ -280,3 +280,19 @@ def test_report_writes_a_dashboard(tmp_path, cfg, env_dirs):
     card = data["headline"]["cards"][0]
     assert card["task"] == "calibrate" and card["best_speedup"] > 5 and card["top"]["gpu_tool"]
     assert data["not_done"] == not_done and data["environment"][0]["cores"] == 32
+    # What each task and dataset is.
+    task = {t["task"]: t for t in data["tasks"]}["calibrate"]
+    assert "gain calibration" in task["what"] and task["cpu_tools"] and task["gpu_tools"]
+    ds = {d["dataset"]: d for d in data["datasets"]}
+    assert ds and all(d["n_station"] for d in ds.values())
+    assert "w*" not in text and "GPU worth" in text
+
+
+def test_beam_rows_carry_their_allocation():
+    from sksgpu.analysis.aggregate import expand_beam_records
+
+    results = {"station/analytic": {"median": 0.1, "n": 100}}
+    rec = {"run_id": "b", "task": "beam", "device": "gpu", "allocated_cpus": 32, "allocated_gpus": 1,
+           "json": {"hyperbeam_gpu": {"results": results}}}  # fmt: skip
+    (row,) = expand_beam_records(rec)
+    assert row["allocated_cpus"] == 32 and row["allocated_gpus"] == 1  # so "GPU worth" can be worked out

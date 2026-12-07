@@ -278,14 +278,14 @@ def _cores(df: pd.DataFrame) -> str:
 
 
 def plain_break_even(df: pd.DataFrame) -> str:
-    """The break-even GPU price in words, next to the formula."""
+    """What "GPU worth" means, in words, next to the formula."""
     n = _cores(df)
     return (
         f"In words: for a task, one GPU (alongside the same {n} cores) does the work of "
         f"{n} x `speedup` cores. Take away the {n} cores it still uses, and the GPU itself is "
-        "worth *w\\** = `break_even_gpu_cores` cores. If a GPU-hour costs you less than *w\\** "
-        "core-hours, the GPU run is the cheaper way to get the answer; if more, the CPU run is. "
-        "Negative *w\\**: the CPU run is cheaper even with a free GPU.\n\n"
+        'worth `gpu_worth_cores` cores: "1 GPU = N cores". If a GPU-hour costs you fewer '
+        "core-hours than that, the GPU run is the cheaper way to get the answer; if more, the CPU "
+        "run is. Negative: the CPU run is cheaper even with a free GPU.\n\n"
     )
 
 
@@ -298,11 +298,11 @@ def headline_section(speed: pd.DataFrame, best: pd.DataFrame, low: float = LOW_B
     lines += [
         "",
         "Medians over the CPU/GPU pairs of each task: the same tool on both devices, and the "
-        "fastest tool on each device (*w\\** = break-even GPU price in cores, explained under "
+        "fastest tool on each device (GPU worth: how many cores one GPU is worth, explained under "
         '"CPU vs GPU" below).',
         "",
-        "| Task | Same-tool pairs | Median speedup | Median *w\\** | Best-per-device pairs "
-        "| Median speedup | Median *w\\** |",
+        "| Task | Same-tool pairs | Median speedup | GPU worth (cores) | Best-per-device pairs "
+        "| Median speedup | GPU worth (cores) |",
         "|---|---|---|---|---|---|---|",
     ]
 
@@ -315,28 +315,28 @@ def headline_section(speed: pd.DataFrame, best: pd.DataFrame, low: float = LOW_B
     tasks = sorted(set(speed.get("task", pd.Series(dtype=str))) | set(best.get("task", pd.Series(dtype=str))))
     for task in tasks:
         n_s, sp_s = med(speed, task, "speedup")
-        _, w_s = med(speed, task, "break_even_gpu_cores")
+        _, w_s = med(speed, task, "gpu_worth_cores")
         n_b, sp_b = med(best, task, "speedup")
-        _, w_b = med(best, task, "break_even_gpu_cores")
+        _, w_b = med(best, task, "gpu_worth_cores")
         lines.append(f"| {task} | {n_s} | {sp_s} | {w_s} | {n_b} | {sp_b} | {w_b} |")
     flagged = []
     if not speed.empty:
-        for (task, tool), g in speed[speed["break_even_gpu_cores"] < low].groupby(["task", "tool"]):
+        for (task, tool), g in speed[speed["gpu_worth_cores"] < low].groupby(["task", "tool"]):
             flagged.append((task, f"{tool} (same tool)", g))
     if not best.empty:
-        low_best = best[best["break_even_gpu_cores"] < low]
+        low_best = best[best["gpu_worth_cores"] < low]
         for (task, ct, gt), g in low_best.groupby(["task", "cpu_tool", "gpu_tool"]):
             flagged.append((task, f"{ct} (CPU) vs {gt} (GPU)", g))
     if flagged:
         lines += [
             "",
-            f"Pairs where one GPU is worth fewer than {low:g} cores (*w\\** < {low:g}):",
+            f"Pairs where one GPU is worth fewer than {low:g} cores:",
             "",
-            "| Task | Pair | Pairs | Median speedup | Median *w\\** | Lowest *w\\** |",
+            "| Task | Pair | Pairs | Median speedup | GPU worth (cores), median | lowest |",
             "|---|---|---|---|---|---|",
         ]
         for task, pair, g in sorted(flagged, key=lambda f: (f[0], f[1])):
-            w, sp = g["break_even_gpu_cores"], g["speedup"].median()
+            w, sp = g["gpu_worth_cores"], g["speedup"].median()
             lines.append(f"| {task} | {pair} | {len(g)} | {sp:.3g} | {w.median():.3g} | {w.min():.3g} |")
     return "\n".join(lines) + "\n"
 
@@ -439,10 +439,11 @@ def write_report(
     md.append(
         "`speedup` is CPU wall time / GPU wall time. Both runs get the same number of cores "
         "(`cpu_cores`, `gpu_cores`); the GPU run adds `gpus` GPUs. No price is applied.\n\n"
-        "**Applying your own price for a GPU.** If one GPU-hour costs as much as *w* core-hours, "
-        "the CPU run costs `cpu_s x cpu_cores` and the GPU run `gpu_s x (gpu_cores + gpus x w)` "
-        "(in core-seconds). The GPU run is the cheaper one for any *w* below "
-        "`break_even_gpu_cores` = (cpu_s x cpu_cores - gpu_s x gpu_cores) / (gpu_s x gpus). "
+        "**GPU worth, and your own price for a GPU.** One GPU is worth `gpu_worth_cores` = "
+        "(cpu_s x cpu_cores - gpu_s x gpu_cores) / (gpu_s x gpus) cores. If one GPU-hour costs "
+        "you as much as p core-hours, the CPU run costs `cpu_s x cpu_cores` and the GPU run "
+        "`gpu_s x (gpu_cores + gpus x p)` (in core-seconds): the GPU run is the cheaper one for "
+        "any p below the GPU worth. "
         "A negative value means the CPU run is cheaper even with a free GPU. The raw times and "
         "allocations are in `speedups.csv` and `points.csv`.\n\n"
     )
@@ -466,7 +467,7 @@ def write_report(
                 "cpu_cores",
                 "gpu_cores",
                 "gpus",
-                "break_even_gpu_cores",
+                "gpu_worth_cores",
             ],
         )
     )
@@ -489,7 +490,7 @@ def write_report(
                 "gpu_tool",
                 "gpu_s",
                 "speedup",
-                "break_even_gpu_cores",
+                "gpu_worth_cores",
             ],
         )
     )
@@ -521,7 +522,7 @@ def write_report(
                 "cpu_core_hours",
                 "gpu_core_hours",
                 "gpu_gpu_hours",
-                "break_even_gpu_cores",
+                "gpu_worth_cores",
             ],
         )
     )

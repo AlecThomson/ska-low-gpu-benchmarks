@@ -84,7 +84,7 @@ timesteps follow from them.
 - **Speedup and allocation, no price.** The speedup is CPU wall time / GPU
   wall time. The report applies no price to a GPU: it gives each run's
   allocation (cores, GPUs) and core-hours and GPU-hours, and, for each pair,
-  the break-even GPU price in cores, `(cpu_s × cpu_cores − gpu_s × gpu_cores) /
+  the GPU worth: how many cores one GPU is worth, `(cpu_s × cpu_cores − gpu_s × gpu_cores) /
   (gpu_s × gpus)`. The GPU run is cheaper for any GPU priced below it (one
   GPU-hour costing fewer core-hours), so readers can apply their own price.
   The pipeline projection reports the same.
