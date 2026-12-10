@@ -39,6 +39,21 @@ def check_space(dst_root: Path, need_bytes: int, quota_gb: float, min_free_gb: f
         )
 
 
+def drop_columns(ms: Path, columns) -> list[str]:
+    """Remove ``columns`` from a Measurement Set (a private staged copy, never the
+    archive), freeing their storage; returns those removed."""
+    from casacore.tables import table
+
+    with table(str(ms), readonly=False, ack=False) as t:
+        cols = [c for c in columns if c in t.colnames()]
+        if cols:
+            before = tree_size(ms)
+            t.removecols(cols)
+    if cols:
+        log.info("removed %s from %s: %.1f GB freed", ", ".join(cols), ms, (before - tree_size(ms)) / 1e9)
+    return cols
+
+
 class Stager:
     """Copy datasets archive -> fast for the duration of a run group."""
 
