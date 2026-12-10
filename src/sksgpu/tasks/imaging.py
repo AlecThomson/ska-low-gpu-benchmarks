@@ -1,6 +1,7 @@
 """Task 4a/4b/4d: gridding and degridding with WSClean.
 
     gridding    wsclean -niter 0 (dirty image): wgridder (CPU), IDG cpu / gpu / hybrid
+    clean       wsclean with a fixed number of major cycles (the same gridders)
     degridding  wsclean -predict from a model image: same gridders
     aterm       IDG gridding with EveryBeam a-terms (-grid-with-beam): IDG cpu / gpu
 
@@ -134,6 +135,56 @@ def _aterm(cfg, point, ds, device) -> RunSpec:
         use_gpu=device == "gpu",
         validate={"kind": "exists", "paths": ["{out}/img-dirty.fits"]},
     )
+
+
+def _clean(cfg, point, ds, tool, device, gargs) -> RunSpec:
+    """A real clean: a fixed number of major cycles, each gridding the residuals and
+    degridding the model, in one WSClean run, so fixed costs (reading and reordering the
+    data, compiling IDG's GPU kernels) are spread over many passes, as in a pipeline.
+    The minor cycles (deconvolution) run on the CPU whatever the gridder; WSClean
+    reports their time apart (deconvolution_s)."""
+    c = cfg.tools.get("clean") or {}
+    niter, nmiter, mgain = (
+        int(c.get("niter", 10000)),
+        int(c.get("major_cycles", 5)),
+        float(c.get("mgain", 0.8)),
+    )
+    return RunSpec(
+        task="clean",
+        tool=tool,
+        device=device,
+        params={**base_params(point, ds), "niter": niter, "major_cycles": nmiter, "mgain": mgain},
+        argv=[
+            "wsclean",
+            "-name",
+            "{out}/img",
+            # Up to `major_cycles` major cycles, each cleaning the peak down by mgain;
+            # niter is high enough that the major-cycle cap is what stops it.
+            "-niter",
+            str(niter),
+            "-nmiter",
+            str(nmiter),
+            "-mgain",
+            str(mgain),
+            *gargs,
+            *_common(point, "wgridder" in gargs),
+            "{ms}",
+        ],
+        container="astron",
+        dataset=ds.name,
+        parser="wsclean",
+        setup=[["bash", "-c", "rm -f {out}/img-*.fits"]],
+        use_gpu=device == "gpu",
+        validate={"kind": "exists", "paths": ["{out}/img-image.fits"]},
+    )
+
+
+def clean_specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
+    return [
+        _clean(cfg, point, ds, tool, dev, gargs)
+        for (tool, dev), gargs in GRIDDERS.items()
+        if dev in device_list
+    ]
 
 
 def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:

@@ -46,6 +46,9 @@ TASKS = {
     "degridding": "Predict visibilities from a model image with WSClean (FFT and degridding), "
     "including writing them.",
     "gridding_aterm": "Gridding with the station beam applied as A-terms (IDG).",
+    "clean": "A real clean with WSClean: a fixed number of major cycles, each gridding the "
+    "residuals and degridding the model, in one run. Deconvolution (minor cycles) runs on the CPU "
+    "for every gridder.",
     "kernel": "The gridding kernel alone, on visibilities already in memory (no file I/O).",
     "io": "Read every visibility of a dataset once: the I/O floor.",
     "beam_element": "Evaluate the antenna element pattern for N directions.",

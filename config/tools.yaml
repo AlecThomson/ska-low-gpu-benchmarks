@@ -172,6 +172,13 @@ storage:
   fast_min_free_gb: 20
   stage: true                 # false: read straight from the archive (I/O numbers then reflect it)
 
+# The clean task: WSClean with a fixed number of major cycles, so every gridder does
+# the same work (gridding + degridding per cycle) in one run.
+clean:
+  niter: 10000        # high enough that major_cycles is what stops it
+  major_cycles: 5
+  mgain: 0.8
+
 calibration:
   # The same solve budget for both tools: each stops when its solutions change by
   # less than stop_threshold, or after max_iterations. 50 wasn't enough for DP3

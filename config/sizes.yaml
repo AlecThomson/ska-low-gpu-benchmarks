@@ -96,6 +96,9 @@ tiers:
         # WSClean 3.8 can only select EveryBeam's default element model for an
         # OSKAR telescope (oskar_dipole_cos, the analytic beam) for its a-terms.
         image_size: [1024, 2048, 4096]
+      clean:
+        # A real clean (fixed major cycles): fixed costs spread over many passes.
+        image_size: [1024, 2048, 4096]
       kernels:
         duration_s: [30.0, 120.0, 480.0]
         image_size: [1024, 2048, 4096, 8192]
@@ -120,6 +123,14 @@ tiers:
         # Past 16k: a full station's field (to the first null, at 2") is ~15k
         # pixels, substations' wider fields ~25-40k; where IDG should pay off.
         image_size: [4096, 8192, 16384, 24576, 32768]
+      imaging_aterm:
+        # IDG with the beam as A-terms: the most work per visibility, where IDG's GPU
+        # kernels should gain most (analytic beam only, see tier M).
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        image_size: [4096, 8192, 16384, 32768]
+      clean:
+        array: [aa2, aa2_sub18_s, aa2_sub12_s, aa2_sub18_all]
+        image_size: [4096, 8192, 16384]
 
 # Repeats per measured point (after one untimed warm-up).
 repeats: 3

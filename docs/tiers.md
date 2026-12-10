@@ -56,7 +56,7 @@ one repeat.
 ## M: main benchmark
 
 Reference: `aa2_sub18_s`, 781 kHz bandwidth (one coarse channel), 120 s,
-1,000 sources, analytic beam, 4096-pixel image at 2″. 246 runs, 8 datasets,
+1,000 sources, analytic beam, 4096-pixel image at 2″. 258 runs, 8 datasets,
 86 GB.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Visibilities | Size |
@@ -81,7 +81,7 @@ Other sweeps, on the reference dataset:
 ## L: large datasets
 
 Reference: as M, but 3.125 MHz bandwidth, 480 s, 10,000 sources and an
-8192-pixel image. 101 runs, 4 datasets, 724 GB.
+8192-pixel image. 139 runs, 4 datasets, 724 GB.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Visibilities | Size |
 |---|---|---|---|---|---|---|---|
@@ -90,10 +90,13 @@ Reference: as M, but 3.125 MHz bandwidth, 480 s, 10,000 sources and an
 | `aa2_sub12_s_ch288_t565` | `aa2_sub12_s` | 3.125 MHz | 288 | 480 s | 565 | 3.1 × 10⁹ | 213 GB |
 | `aa2_sub18_all_ch288_t565` | `aa2_sub18_all` | 3.125 MHz | 288 | 480 s | 565 | 6.0 × 10⁹ | 411 GB |
 
-Sweeps: calibration with 1,000 to 30,000 sources, and imaging up to 32768
-pixels: a full station's field out to the first null is about 15k pixels at
-2″, and the substations' wider fields need about 25–40k, which is where IDG
-should pay off. The largest dataset may not fit on a node's local disk; check
+Sweeps: calibration with 1,000 to 30,000 sources; imaging up to 32768 pixels
+(a full station's field out to the first null is about 15k pixels at 2″, and
+the substations' wider fields need about 25–40k); a-term imaging (IDG with the
+beam) up to 32768 pixels and across the arrays; and a clean (5 major cycles)
+up to 16384 pixels and across the arrays. The last two are where IDG's GPU
+kernels should pay off: more work per visibility, and fixed costs spread over
+many gridding passes. The largest dataset may not fit on a node's local disk; check
 `storage.fast_quota_gb`, or set `storage.stage: false` to read it from the
 shared disk.
 
