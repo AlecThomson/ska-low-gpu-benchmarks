@@ -465,3 +465,25 @@ def test_a_long_run_is_measured_once(tmp_path, cfg):
     recs = execute(spec, ctx, {})
     assert len(recs) == 1 and recs[0]["measured_once"] and not recs[0]["warmup"] and recs[0]["repeat"] == 2
     assert spec.run_id in done_run_ids(ctx.results_file, 3)
+
+
+@needs_array
+def test_clean_and_tier_l_aterm_sweeps(cfg, env_dirs):
+    m = build_plan(cfg, "M").specs
+    clean = [sp for sp in m if sp.task == "clean"]
+    # Every gridder, CPU and GPU, with the same fixed number of major cycles.
+    assert {(sp.tool, sp.device) for sp in clean} == {
+        ("wsclean-wgridder", "cpu"),
+        ("wsclean-idg", "cpu"),
+        ("wsclean-idg", "gpu"),
+        ("wsclean-idg-hybrid", "gpu"),
+    }
+    for sp in clean:
+        a = " ".join(sp.argv)
+        assert "-nmiter 5" in a and "-niter 10000" in a and sp.params["major_cycles"] == 5
+    # Tier L: a-term imaging up to 32k and across the arrays; clean up to 16k.
+    big = build_plan(cfg, "L").specs
+    aterm = [sp for sp in big if sp.task == "gridding_aterm"]
+    assert max(sp.params["image_size"] for sp in aterm) == 32768
+    assert len({sp.params["array"] for sp in aterm}) == 4 and {sp.device for sp in aterm} == {"cpu", "gpu"}
+    assert max(sp.params["image_size"] for sp in big if sp.task == "clean") == 16384

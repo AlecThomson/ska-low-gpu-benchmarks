@@ -35,6 +35,18 @@ TASKS = {
             "epsilon",
         ),
     ),
+    "clean": (
+        imaging.clean_specs,
+        (
+            "array",
+            "bandwidth_hz",
+            "duration_s",
+            "image_size",
+            "pixel_scale_arcsec",
+            "maxuv_lambda",
+            "epsilon",
+        ),
+    ),
     "imaging_aterm": (
         imaging.aterm_specs,
         ("array", "bandwidth_hz", "duration_s", "image_size", "pixel_scale_arcsec", "maxuv_lambda", "beam"),
