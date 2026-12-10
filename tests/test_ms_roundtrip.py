@@ -303,3 +303,34 @@ def test_data_residual_on_a_sample_of_rows(tmp_path, monkeypatch):
     exact = validate.data_residual(truth, ms, gains)
     assert exact["rows_sampled"] == 10 and exact["all"] < 1e-5
     assert validate.data_residual(bad, ms, gains)["all"] > 0.05
+
+
+def test_degridding_drops_data_only_from_its_own_staged_copy(tmp_path, cfg):
+    import shutil
+    import sys
+
+    from casacore.tables import table
+
+    from sksgpu.runner import RunContext, RunSpec, execute
+
+    archive = tmp_path / "archive.ms"
+    _make_ms(archive, _model())
+    staged = tmp_path / "staged.ms"
+    shutil.copytree(archive, staged)
+    spec = RunSpec(
+        "degridding", "x", "cpu", {"n": 1}, [sys.executable, "-c", "print(1)"], drop_columns=("DATA",)
+    )
+    ctx = RunContext(cfg=cfg, results_file=tmp_path / "r.jsonl", log_dir=tmp_path / "logs",
+                     work_dir=tmp_path / "work", repeats=1, warmup=0)  # fmt: skip
+    # Not a private copy (e.g. staging off, reading the archive): nothing is removed.
+    recs = execute(spec, ctx, {"ms": str(archive), "ms_private": ""})
+    with table(str(archive), ack=False) as t:
+        assert "DATA" in t.colnames()
+    assert recs[-1]["staged_without"] is None
+    # The run's own staged copy: DATA goes before the timed command; the archive keeps it.
+    recs = execute(spec, ctx, {"ms": str(staged), "ms_private": "1"})
+    with table(str(staged), ack=False) as t:
+        assert "DATA" not in t.colnames() and "UVW" in t.colnames()
+    with table(str(archive), ack=False) as t:
+        assert "DATA" in t.colnames()
+    assert recs[-1]["staged_without"] == ["DATA"]

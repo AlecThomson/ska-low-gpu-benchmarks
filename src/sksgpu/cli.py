@@ -66,8 +66,11 @@ def dataset_path(cfg: Config, name: str) -> Path:
 
 def placeholders(cfg: Config, dataset: str | None, staged: Path | None) -> dict:
     bd = cfg.tools.get("beam_data") or {}
+    archived = archive(cfg) / "datasets" / f"{dataset}.ms" if dataset else None
     return {
         "ms": str(staged) if staged else "",
+        # "1" when {ms} is this run's own staged copy, which a run may change (never the archive).
+        "ms_private": "1" if staged and archived and Path(staged) != archived else "",
         "gains_truth": str(archive(cfg) / "datasets" / f"{dataset}.gains.npz") if dataset else "",
         "sky_dir": str(sky_dir(cfg)),
         "feko_dir": bd.get("feko_dir", ""),

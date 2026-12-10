@@ -91,6 +91,9 @@ def _degrid(point, ds, tool, device, gargs) -> RunSpec:
         # Untimed: build the model image once per repeat (cheap wgridder run).
         setup=[["bash", "-c", f"test -f {{out}}/img-model.fits || ({make_model})"]],
         setup_in_container=True,
+        # Once the model image is made, DATA isn't needed: dropping it leaves room on the
+        # node's disk for the MODEL_DATA that -predict writes (as large as DATA).
+        drop_columns=("DATA",),
         use_gpu=device == "gpu",
         validate={"kind": "exists", "paths": ["{out}/img-model.fits"]},
     )
