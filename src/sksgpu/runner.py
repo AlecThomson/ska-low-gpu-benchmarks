@@ -45,10 +45,9 @@ class RunSpec:
     validate: dict | None = None  # see validate.py
     use_gpu: bool = False  # needs the container's GPU flag
     shell: bool = False  # run argv[0] through bash -c (pipelines)
-    # Columns to remove from the staged copy after `setup`, before the timed command: e.g.
-    # DATA for degridding, which writes MODEL_DATA and doesn't read DATA, so the copy fits
-    # on local disk. Only ever done to a private staged copy.
-    drop_columns: tuple = ()
+    # Room the run needs, as a multiple of its dataset's size: the dataset plus its working
+    # files (e.g. WSClean's reordered copy, the model it writes). Picks local disk or spill.
+    stage_factor: float = 1.0
 
     @property
     def run_id(self) -> str:
@@ -526,6 +525,8 @@ def execute(
     log_dir = ctx.log_dir / spec.run_id
     out_dir = (ctx.work_dir / spec.run_id) if ctx.work_dir else log_dir
     values = {**ctx.extra, **placeholders, "out": str(out_dir), "threads": threads}
+    if not values.get("temp_dir"):  # temporary files next to the staged copy, else in the run's own dir
+        values["temp_dir"] = str(out_dir)
     argv = fill(spec.argv, values)
     cmd = wrap_command(spec, argv, cfg.tools)
     setup = [fill(s, values) for s in spec.setup]
@@ -551,15 +552,10 @@ def execute(
     mem_limit = int(limit * float(cluster.get("mem_fraction", 0.9))) if limit else None
     records = []
     total = ctx.warmup + ctx.repeats
-    dropped: list[str] = []
     for i in range(total):
         is_warmup = i < ctx.warmup
         for s in setup:
             subprocess.run(s, env=env, cwd=out_dir, check=False, capture_output=True)
-        if spec.drop_columns and values.get("ms_private") == "1" and values.get("ms"):
-            from .storage import drop_columns
-
-            dropped = drop_columns(Path(values["ms"]), spec.drop_columns) or dropped
         log_file = log_dir / f"{'warmup' if is_warmup else 'repeat'}{i}.log"
         load_before = loadavg_1m()
         e0 = rapl_energy_uj()
@@ -618,7 +614,6 @@ def execute(
             "exit_code": code,
             "wall_s": wall,
             "budget_s": budget,  # the time this run had, all executions
-            "staged_without": dropped or None,  # columns removed from the staged copy first
             "peak_rss_gb": round(peak / 2**30, 2) if peak else None,
             "internal": internal,
             **_parse_gnu_time(text[-4000:]),

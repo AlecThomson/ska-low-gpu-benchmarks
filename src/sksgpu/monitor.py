@@ -192,8 +192,8 @@ def latest_results(specs, stamps: dict, records: list[dict]) -> dict[str, dict]:
     latest: dict[str, dict] = {}
     for r in sorted(records, key=lambda r: r.get("timestamp", "")):
         rid = r.get("run_id")
-        # Warm-ups don't count, except a timeout in one: the run's only result.
-        if rid not in wanted or (r.get("warmup") and r.get("status") != "timeout"):
+        # Warm-ups don't count, except a timeout or failure in one: the run's only result.
+        if rid not in wanted or (r.get("warmup") and r.get("status") not in ("timeout", "failed")):
             continue
         if rid in stamps and r.get("dataset_stamp") != stamps[rid]:
             continue  # measured on an older version of the dataset

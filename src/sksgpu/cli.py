@@ -66,11 +66,13 @@ def dataset_path(cfg: Config, name: str) -> Path:
 
 def placeholders(cfg: Config, dataset: str | None, staged: Path | None) -> dict:
     bd = cfg.tools.get("beam_data") or {}
-    archived = archive(cfg) / "datasets" / f"{dataset}.ms" if dataset else None
     return {
         "ms": str(staged) if staged else "",
-        # "1" when {ms} is this run's own staged copy, which a run may change (never the archive).
-        "ms_private": "1" if staged and archived and Path(staged) != archived else "",
+        # The staged copy's directory (local disk or spill), for tools' temporary files;
+        # empty (the run's own dir) when reading the archive.
+        "temp_dir": str(Path(staged).parent)
+        if staged and dataset and Path(staged) != archive(cfg) / "datasets" / f"{dataset}.ms"
+        else "",
         "gains_truth": str(archive(cfg) / "datasets" / f"{dataset}.gains.npz") if dataset else "",
         "sky_dir": str(sky_dir(cfg)),
         "feko_dir": bd.get("feko_dir", ""),
@@ -608,7 +610,7 @@ def run_plan(
         staged = None
         try:
             if dataset:
-                staged = stager.stage(dataset)
+                staged = stager.stage(dataset, max(s.stage_factor for s in todo))
             for spec in todo:
                 on_record = None
                 if db is not None:
@@ -631,6 +633,9 @@ def run_plan(
                         "tier": tier,
                         "dataset_stamp": stamps.get(spec.run_id),
                         "code_commit": code,
+                        # Where the run's copy of the data was: local disk, or the shared
+                        # scratch when it didn't fit (its I/O then went through that).
+                        "staged_on": stager.where.get(dataset, (None,))[0] if dataset else None,
                         "attempt": attempt,
                     },
                     on_record=on_record,
