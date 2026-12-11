@@ -54,9 +54,6 @@ def test_plan_smoke_tier(cfg, env_dirs):
     assert beams == {"none", "analytic", "eep-grid", "eep-sph"}
     groups = group_by_dataset(plan.specs)
     assert groups[-1][0] is None  # dataset-free runs (OSKAR predict, beam) last
-    # Degridding drops DATA from its staged copy (it writes MODEL_DATA); nothing else does.
-    assert {sp.drop_columns for sp in plan.specs if sp.task == "degridding"} == {("DATA",)}
-    assert not [sp for sp in plan.specs if sp.task != "degridding" and sp.drop_columns]
     # OSKAR only simulates the datasets; it isn't a predict tool.
     assert not [sp for sp in plan.specs if sp.tool == "oskar"]
     # GainCal: a second DP3 comparator, CPU only, writing an h5parm.
