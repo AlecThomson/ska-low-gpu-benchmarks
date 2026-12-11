@@ -306,3 +306,9 @@ def test_a_timeout_in_the_warmup_is_the_runs_result():
     # An ordinary warm-up still doesn't count.
     recs = [{"run_id": "slow", "status": "ok", "warmup": True, "timestamp": "1"}]
     assert monitor.latest_results(specs, {}, recs) == {}
+
+
+def test_a_failure_in_the_warmup_is_the_runs_result():
+    specs = [_Spec("r", "degridding", "cpu")]
+    recs = [{"run_id": "r", "status": "failed", "warmup": True, "timestamp": "1"}]
+    assert monitor.verdict(monitor.latest_results(specs, {}, recs).get("r")) == "failed"

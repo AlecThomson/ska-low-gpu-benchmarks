@@ -484,3 +484,50 @@ def test_clean_and_tier_l_aterm_sweeps(cfg, env_dirs):
     assert max(sp.params["image_size"] for sp in aterm) == 32768
     assert len({sp.params["array"] for sp in aterm}) == 4 and {sp.device for sp in aterm} == {"cpu", "gpu"}
     assert max(sp.params["image_size"] for sp in big if sp.task == "clean") == 16384
+
+
+def test_a_run_too_big_for_local_disk_spills(tmp_path):
+    from sksgpu.storage import Stager
+
+    archive, fast, spill = tmp_path / "archive", tmp_path / "local", tmp_path / "spill"
+    ms = archive / "datasets" / "d.ms"
+    ms.mkdir(parents=True)
+    (ms / "table.f0").write_bytes(b"x" * 1_000_000)  # 1 MB
+    cfg = {"archive": str(archive), "fast": str(fast), "spill": str(spill), "fast_quota_gb": 0.0025,
+           "fast_min_free_gb": 0}  # fmt: skip
+    st = Stager(cfg)
+    # Fits locally (2 MB of a 2.5 MB quota).
+    assert st.stage("d", factor=2.0) == fast / "staged" / "d.ms" and st.where["d"][0] == "local"
+    st.unstage("d")
+    assert not (fast / "staged" / "d.ms").exists()
+    # Needs 3 MB: a private copy on the spill directory, removed with its directory after.
+    path = st.stage("d", factor=3.0)
+    assert st.where["d"][0] == "scratch" and path.parent.parent == spill and path.exists()
+    st.unstage("d")
+    assert not path.parent.exists()
+    # No spill directory set (or its variables unset): too big is an error, as before.
+    import pytest
+
+    from sksgpu.storage import StorageError
+
+    with pytest.raises(StorageError):
+        Stager({**cfg, "spill": "${UNSET_VAR_XYZ}/spill"}).stage("d", factor=3.0)
+
+
+@needs_array
+def test_wsclean_runs_are_sized_and_keep_temporary_files_with_the_data(cfg, env_dirs):
+    specs = [sp for sp in build_plan(cfg, "M").specs if sp.argv and sp.argv[0] == "wsclean"]
+    factor = {"gridding": 2.0, "gridding_aterm": 2.0, "degridding": 3.0, "clean": 3.0}
+    for sp in specs:
+        assert sp.stage_factor == factor[sp.task], sp.task
+        assert "-temp-dir {temp_dir}" in " ".join(sp.argv)
+
+
+def test_temp_dir_falls_back_to_the_runs_own_dir(tmp_path, cfg):
+    spec = RunSpec("unit", "python", "cpu", {"n": 5}, [sys.executable, "-c", "print('{temp_dir}')"])
+    ctx = RunContext(cfg=cfg, results_file=tmp_path / "r.jsonl", log_dir=tmp_path / "logs",
+                     work_dir=tmp_path / "work", repeats=1, warmup=0)  # fmt: skip
+    execute(spec, ctx, {"temp_dir": ""})
+    assert (
+        str(tmp_path / "work" / spec.run_id) in (tmp_path / "logs" / spec.run_id / "repeat0.log").read_text()
+    )

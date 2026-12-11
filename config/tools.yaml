@@ -162,6 +162,9 @@ cluster:
 storage:
   archive: ${SKSGPU_DATA}/sksgpu
   fast: ${SKSGPU_LOCAL:-/tmp}  # a site profile may use the scheduler's per-job local dir
+  # A run whose dataset and working files won't fit on local disk gets its private
+  # copy here instead (shared scratch), in a directory of its own, deleted after.
+  spill: ${SKSGPU_DATA}/sksgpu/spill
   results: ${SKSGPU_DATA}/sksgpu/results
   # The results database (SQLite): every task writes each result into it, and
   # submit/status/runs/report read it. Put it on a disk every node sees and that

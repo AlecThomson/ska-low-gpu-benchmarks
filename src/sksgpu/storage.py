@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 from pathlib import Path
 
@@ -50,11 +51,22 @@ class Stager:
         self.fast = (
             Path(require_expanded(storage_cfg["fast"], "storage.fast")) / "staged" if self.enabled else None
         )
+        # Where a run goes when its dataset and working files won't fit on local disk:
+        # a private copy on the shared scratch, in a directory unique to this attempt.
+        from .config import unexpanded_vars
+
+        spill = storage_cfg.get("spill")
+        usable = spill and self.enabled and not unexpanded_vars(spill)  # unset: no spill
+        self.spill = Path(spill) if usable else None
+        self.where: dict[str, tuple[str, Path]] = {}  # dataset -> ("local" | "scratch", staged path)
 
     def archive_path(self, dataset_name: str) -> Path:
         return self.archive / "datasets" / f"{dataset_name}.ms"
 
-    def stage(self, dataset_name: str) -> Path:
+    def stage(self, dataset_name: str, factor: float = 1.0) -> Path:
+        """A private copy of a dataset for a run that needs ``factor`` x its size (the
+        dataset plus its working files, e.g. WSClean's reordered copy and model): on the
+        node's local disk if that fits, else on the spill directory (shared scratch)."""
         src = self.archive_path(dataset_name)
         if not self.enabled:
             return src
@@ -64,26 +76,35 @@ class Stager:
         if not src.exists():
             raise StorageError(f"dataset {src} not found; run `sksgpu sim` first")
         if dst.exists():
+            self.where[dataset_name] = ("local", dst)
             return dst
         need = tree_size(src)
-        check_space(
-            self.fast,
-            need,
-            float(self.cfg.get("fast_quota_gb", 100)),
-            float(self.cfg.get("fast_min_free_gb", 20)),
-        )
+        floor = float(self.cfg.get("fast_min_free_gb", 20))
+        try:
+            check_space(self.fast, int(need * factor), float(self.cfg.get("fast_quota_gb", 100)), floor)
+            where = "local"
+        except StorageError as exc:
+            if not self.spill:
+                raise
+            unique = os.environ.get("SLURM_JOB_ID") or f"{os.getpid()}"
+            root = self.spill / f"{unique}-{dataset_name}"
+            check_space(root, int(need * factor), float("inf"), floor)
+            log.warning("%s; staging on the spill directory %s instead", exc, root)
+            dst, where = root / f"{dataset_name}.ms", "scratch"
         log.info("staging %s (%.2f GB) -> %s", src.name, need / 1e9, dst)
         tmp = dst.with_suffix(".ms.partial")
         if tmp.exists():
             shutil.rmtree(tmp)
         shutil.copytree(src, tmp)
         tmp.rename(dst)
+        self.where[dataset_name] = (where, dst)
         return dst
 
     def unstage(self, dataset_name: str) -> None:
         if not self.enabled or self.dry_run:
             return
-        dst = self.fast / f"{dataset_name}.ms"
-        if dst.exists():
-            shutil.rmtree(dst)
-            log.info("unstaged %s", dst)
+        where, dst = self.where.pop(dataset_name, ("local", self.fast / f"{dataset_name}.ms"))
+        target = dst.parent if where == "scratch" else dst  # the whole private spill directory
+        if target.exists():
+            shutil.rmtree(target)
+            log.info("unstaged %s", target)

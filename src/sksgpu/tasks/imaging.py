@@ -40,6 +40,10 @@ def _common(point: dict, wgridder: bool = True) -> list[str]:
         "-j",
         "{threads}",
         "-log-time",
+        # Temporary files (the reordered visibilities) next to the staged copy, on the
+        # same disk the run was sized for, not the run's working directory.
+        "-temp-dir",
+        "{temp_dir}",
     ]
     if point.get("maxuv_lambda"):
         args += ["-maxuv-l", str(point["maxuv_lambda"])]
@@ -52,6 +56,7 @@ def _grid(point, ds, tool, device, gargs) -> RunSpec:
     return RunSpec(
         task="gridding",
         tool=tool,
+        stage_factor=2.0,  # the dataset + WSClean's reordered copy
         device=device,
         params=base_params(point, ds),
         argv=[
@@ -83,6 +88,7 @@ def _degrid(point, ds, tool, device, gargs) -> RunSpec:
     return RunSpec(
         task="degridding",
         tool=tool,
+        stage_factor=3.0,  # + the MODEL_DATA it writes
         device=device,
         params=base_params(point, ds),
         argv=["wsclean", "-predict", "-name", "{out}/img", *gargs, *common, "{ms}"],
@@ -122,6 +128,7 @@ def _aterm(cfg, point, ds, device) -> RunSpec:
     return RunSpec(
         task="gridding_aterm",
         tool="wsclean-idg-aterm",
+        stage_factor=2.0,
         device=device,
         params=base_params(point, ds),
         argv=argv,
@@ -149,6 +156,7 @@ def _clean(cfg, point, ds, tool, device, gargs) -> RunSpec:
     return RunSpec(
         task="clean",
         tool=tool,
+        stage_factor=3.0,  # + the model and its reordered copy
         device=device,
         params={**base_params(point, ds), "niter": niter, "major_cycles": nmiter, "mgain": mgain},
         argv=[

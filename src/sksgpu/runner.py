@@ -45,6 +45,9 @@ class RunSpec:
     validate: dict | None = None  # see validate.py
     use_gpu: bool = False  # needs the container's GPU flag
     shell: bool = False  # run argv[0] through bash -c (pipelines)
+    # Room the run needs, as a multiple of its dataset's size: the dataset plus its working
+    # files (e.g. WSClean's reordered copy, the model it writes). Picks local disk or spill.
+    stage_factor: float = 1.0
 
     @property
     def run_id(self) -> str:
@@ -522,6 +525,8 @@ def execute(
     log_dir = ctx.log_dir / spec.run_id
     out_dir = (ctx.work_dir / spec.run_id) if ctx.work_dir else log_dir
     values = {**ctx.extra, **placeholders, "out": str(out_dir), "threads": threads}
+    if not values.get("temp_dir"):  # temporary files next to the staged copy, else in the run's own dir
+        values["temp_dir"] = str(out_dir)
     argv = fill(spec.argv, values)
     cmd = wrap_command(spec, argv, cfg.tools)
     setup = [fill(s, values) for s in spec.setup]
