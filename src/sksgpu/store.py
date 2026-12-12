@@ -136,6 +136,42 @@ def import_files(db: sqlite3.Connection, results_dir: Path, tier: str) -> int:
     return add(db, recs, tier) if recs else 0
 
 
+def reparse(db: sqlite3.Connection, tier: str, parser_of: dict[str, str], parse) -> tuple[int, int]:
+    """Read stage times again from the kept logs of a tier's stored records (after a
+    parser fix), into the records' ``internal``. A log is used only if it was last
+    written when its record was made: a later attempt of the run rewrites the same file.
+    Returns (records updated, records whose log was missing or rewritten)."""
+    rows = db.execute(
+        "select hash, record from executions where tier = ? and status is not ?", (tier, STARTED)
+    ).fetchall()
+    updated = stale = 0
+    with db:
+        for h, text in rows:
+            rec = json.loads(text)
+            name = parser_of.get(rec.get("run_id"), "none")
+            if name == "none" or not rec.get("log"):
+                continue
+            log_file = Path(rec["log"])
+            try:
+                made = datetime.fromisoformat(rec["timestamp"]).timestamp()
+                fresh = abs(log_file.stat().st_mtime - made) < 600
+            except (OSError, KeyError, TypeError, ValueError):
+                fresh = False
+            if not fresh:
+                stale += 1
+                continue
+            internal = parse(name, log_file.read_text(errors="replace"))
+            if internal and internal != rec.get("internal"):
+                rec["internal"] = internal
+                # the hash stays: it is the original record's, so importing that again is still a no-op
+                db.execute(
+                    "update executions set record = ? where hash = ?",
+                    (json.dumps(rec, sort_keys=True, default=str), h),
+                )
+                updated += 1
+    return updated, stale
+
+
 def started(db: sqlite3.Connection, tier: str, run_id: str, attempt: str, **info) -> None:
     """Note that an attempt began, before anything runs: an attempt Slurm kills before
     its first execution is recorded still shows up, with Slurm's reason."""

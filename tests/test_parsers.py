@@ -7,6 +7,24 @@ Writing dirty image...
 Inversion: 00:01:02.50, prediction: 00:00:10, deconvolution: 00:00:00
 """
 
+# WSClean 3.8 with -log-time (IDG GPU clean, tier M)
+WSCLEAN38_TAIL = """
+2026-Dec-11 01:38:56.952958 3 major iterations were performed.
+2026-Dec-11 01:39:03.151468 Cleaning up temporary files...
+2026-Dec-11 01:39:03.311762 Job timings of the whole run (wall time 350.030 s):
+2026-Dec-11 01:39:03.311774   job type        jobs   wall (s)  total run (s)  longest (s)
+2026-Dec-11 01:39:03.311775   deconvolution      3    220.863        220.863      127.078
+2026-Dec-11 01:39:03.311775   invert             4     63.270         63.270       16.067
+2026-Dec-11 01:39:03.311776   predict            3     40.354         40.354       13.590
+2026-Dec-11 01:39:03.311777   psf                1     11.798         11.798       11.798
+2026-Dec-11 01:39:03.311778   reorder            1      6.437          6.437        6.437
+2026-Dec-11 01:39:03.311778   restore images     1      0.502          0.502        0.502
+2026-Dec-11 01:39:03.311779   write model        1      0.070          0.070        0.070
+2026-Dec-11 01:39:03.311780   wall: wall-clock time in which at least one job of the type ran; ...
+        Command being timed: "wsclean -size 4096 4096"
+        Exit status: 0
+"""
+
 DP3_TAIL = """
 Total DP3 time     23.70 real    80.50 user     1.20 system
    9.3% DP3Input msin
@@ -24,6 +42,24 @@ def test_hms():
 def test_wsclean():
     out = parse_wsclean(WSCLEAN_TAIL)
     assert out == {"inversion_s": 62.5, "prediction_s": 10.0, "deconvolution_s": 0.0}
+
+
+def test_wsclean_38_job_timings():
+    out = parse_wsclean(WSCLEAN38_TAIL)
+    assert out["total_s"] == 350.03
+    assert out["deconvolution_s"] == 220.863 and out["deconvolution_jobs"] == 3
+    assert out["invert_s"] == 63.27 and out["invert_jobs"] == 4
+    assert out["predict_s"] == 40.354
+    assert out["psf_s"] == 11.798
+    assert out["reorder_s"] == 6.437
+    assert out["restore_images_s"] == 0.502
+    assert out["write_model_s"] == 0.07
+    assert len(out) == 15  # total + 7 stages x (time, jobs): nothing from the lines after
+
+
+def test_wsclean_38_without_timestamps():
+    plain = "\n".join(line[27:] if line.startswith("2026") else line for line in WSCLEAN38_TAIL.splitlines())
+    assert parse_wsclean(plain) == parse_wsclean(WSCLEAN38_TAIL)
 
 
 def test_gaincal_iterations():

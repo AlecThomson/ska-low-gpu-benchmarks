@@ -170,3 +170,38 @@ def test_runs_state_filter_takes_hyphens_or_spaces(cfg, monkeypatch, capsys):
         cli.cmd_runs(cfg, SimpleNamespace(tier="M", device=None, state=want))
         out = capsys.readouterr().out
         assert f"task/{shown}" in out and "1 shown" in out, want
+
+
+def test_reparse_fills_stage_times_from_kept_logs_only_if_the_log_is_the_records(tmp_path):
+    import os
+    from datetime import datetime, timezone
+
+    from sksgpu.parsers import parse
+
+    db = store.connect(path=tmp_path / "db.sqlite")
+    now = datetime.now(timezone.utc)
+    logs = {}
+    for rid in ("aaa", "bbb", "ccc"):
+        logs[rid] = tmp_path / rid / "repeat1.log"
+        logs[rid].parent.mkdir()
+        logs[rid].write_text(
+            "Job timings of the whole run (wall time 10.0 s):\n"
+            "  job type  jobs  wall (s)\n"
+            "  invert  2  4.0  4.0  2.0\n"
+        )
+    old = now.timestamp() - 86400
+    os.utime(logs["bbb"], (old, old))  # bbb's record is a day older than its log: a later attempt wrote it
+    recs = [_rec(rid, "1", 0, log=str(logs[rid]), internal={}) for rid in ("aaa", "bbb")]
+    recs.append(_rec("ccc", "1", 0, log=str(tmp_path / "gone.log")))
+    for r in recs:
+        r["timestamp"] = now.isoformat()  # when the run ended: its log was last written then
+    store.add(db, recs, "M")
+    parser_of = {"aaa": "wsclean", "bbb": "wsclean", "ccc": "wsclean"}
+
+    assert store.reparse(db, "M", parser_of, parse) == (1, 2)
+    got = {r["run_id"]: r.get("internal") for r in store.records(db, "M")}
+    assert got["aaa"] == {"total_s": 10.0, "invert_s": 4.0, "invert_jobs": 2}
+    assert got["bbb"] == {}
+    assert store.reparse(db, "M", parser_of, parse) == (0, 2)  # nothing new the second time
+    assert store.import_files(db, tmp_path, "M") == 0
+    assert len(store.records(db, "M")) == 3

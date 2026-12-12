@@ -1221,6 +1221,21 @@ def cmd_import(cfg: Config, args) -> int:
     return 0
 
 
+def cmd_reparse(cfg: Config, args) -> int:
+    """Read stage times again from the kept run logs into the results database (after
+    a parser fix); nothing runs again."""
+    from . import parsers, store
+    from .planner import build_plan
+
+    parser_of = {s.run_id: s.parser for s in build_plan(cfg, args.tier).specs}
+    n, stale = store.reparse(store.connect(cfg), args.tier, parser_of, parsers.parse)
+    print(
+        f"{n} records updated"
+        + (f"; {stale} skipped (log gone or rewritten by a later attempt)" if stale else "")
+    )
+    return 0
+
+
 def cmd_results(cfg: Config, args) -> int:
     """Every planned run's latest result: one line each, with its dataset and wall time."""
     text, _ = results_table(cfg, args.tier)
@@ -1448,6 +1463,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--reason", default="")
 
     tiered("import", cmd_import, "load result files the results database doesn't have yet")
+    tiered("reparse", cmd_reparse, "read stage times again from the kept run logs (after a parser fix)")
 
     sp = tiered("logs", cmd_logs, "the end of each failed or invalid run's log")
     sp.add_argument("run_ids", nargs="*", help="these runs instead (any status)")
