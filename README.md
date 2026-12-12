@@ -166,7 +166,9 @@ Jobs run the venv's `sksgpu` directly, so compute nodes don't need `uv`.
    the costliest first), then the CPU and GPU benchmark job arrays, which wait
    for them. `--step sim` and `--step arrays` submit them separately. Finished
    datasets and runs are skipped, so after a failure or a time-out, submit
-   again.
+   again. So are runs still waiting or running in an earlier array (`runs`
+   shows them as `queued`), so submitting while arrays are queued doesn't
+   queue them twice.
 
 6. Follow it. `status` shows the Slurm jobs (with why any are pending), what
    each running task is on, how many runs per task and device have passed,

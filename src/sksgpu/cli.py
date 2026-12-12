@@ -697,8 +697,9 @@ def cmd_submit(cfg: Config, args) -> int:
     tier_time = (cfg.cluster.get("time_tiers") or {}).get(tier)
     tier_res = (cfg.cluster.get("tier_resources") or {}).get(tier) or {}
 
-    def send(job, script_name: str) -> str | None:
-        """Write and submit one job; remember it for `sksgpu status`."""
+    def send(job, script_name: str, run_ids: list[str] | None = None) -> str | None:
+        """Write and submit one job; remember it (and an array's run ids, one per task)
+        for `sksgpu status` and the next `submit`."""
         if small_time and not job.name.startswith("sksgpu-summary"):
             job.time = small_time  # tier S: short jobs reserve little of the QOS's CPU-minutes
         elif tier_time and not job.name.startswith(("sksgpu-prep", "sksgpu-summary")):
@@ -708,8 +709,29 @@ def cmd_submit(cfg: Config, args) -> int:
             job.cpus, job.mem = tier_res.get("cpus_per_task", job.cpus), tier_res.get("mem", job.mem)
         script = slurm.write_script(jobs_dir / script_name, slurm.render_job(cfg, job, code_dir, env_setup))
         job_id = slurm.sbatch(script, args.dry_run)
-        submitted.append({"id": job_id, "name": job.name, "array": job.array, "dependency": job.dependency})
+        entry = {"id": job_id, "name": job.name, "array": job.array, "dependency": job.dependency}
+        if run_ids:
+            entry["run_ids"] = run_ids
+        submitted.append(entry)
         return job_id
+
+    if "arrays" in steps or "smoke" in steps:
+        # Runs already waiting or running in an earlier array are "queued", not "to run"
+        # (run_states), so they aren't queued again; say so, and when that couldn't be checked.
+        from .monitor import queued_run_ids
+
+        queued, unread, qerr = queued_run_ids(jobs_dir, "S" if "smoke" in steps else tier)
+        if qerr:
+            print(
+                f"warning: couldn't ask Slurm what is queued ({qerr}): runs still queued may be queued again"
+            )
+        if unread:
+            print(
+                f"warning: couldn't read the run ids of arrays {', '.join(unread)}: "
+                "their queued runs may be queued again"
+            )
+        if queued:
+            print(f"{len(queued)} runs already queued or running in earlier arrays: left out")
 
     for step in steps:
         if step == "smoke":
@@ -732,7 +754,7 @@ def cmd_submit(cfg: Config, args) -> int:
                     cfg, "S", dev, jobs_dir, tasks=args.task, sksgpu=exe, repeats=1, warmup=0, run_ids=ids
                 )
                 job.dependency = after_sim
-                array_ids.append(send(job, f"sksgpu-S-{dev}.sbatch") or f"<{dev} array id>")
+                array_ids.append(send(job, f"sksgpu-S-{dev}.sbatch", ids) or f"<{dev} array id>")
             job = slurm.single_job(cfg, "summary", "cpu", f"{exe} smoke --summary", jobs_dir, tier="S")
             job.dependency = "afterany:" + ":".join(array_ids) if array_ids else after_sim
             send(job, "sksgpu-smoke-summary.sbatch")
@@ -768,7 +790,7 @@ def cmd_submit(cfg: Config, args) -> int:
                     continue
                 job = slurm.array_job(cfg, tier, dev, jobs_dir, tasks=args.task, sksgpu=exe, run_ids=ids)
                 job.dependency = dependency
-                send(job, f"sksgpu-{tier}-{dev}.sbatch")
+                send(job, f"sksgpu-{tier}-{dev}.sbatch", ids)
                 print(f"{tier} {dev}: {len(ids)} runs, one task each")
     if not args.dry_run:
         from .monitor import record_submission
@@ -803,12 +825,20 @@ def tier_limit_s(cfg: Config, tier: str) -> float:
 
 
 def run_states(cfg: Config, tier: str, specs, repeats: int | None = None, db=None) -> dict:
-    """run id -> {state, reason, attempt, records} for these runs (``store.decide``)."""
+    """run id -> {state, reason, attempt, records} for these runs (``store.decide``). A run
+    to run (or re-run) whose task in an earlier array Slurm still has pending or running
+    is "queued" instead."""
     from . import store
+    from .monitor import queued_run_ids
 
     db = db or open_db(cfg, tier)
     reps = tier_repeats(cfg, tier) if repeats is None else repeats
-    return store.states(db, tier, specs, reps, dataset_stamps(cfg, specs), tier_limit_s(cfg, tier))
+    st = store.states(db, tier, specs, reps, dataset_stamps(cfg, specs), tier_limit_s(cfg, tier))
+    queued, _, _ = queued_run_ids(results_dir(cfg, tier) / "jobs", tier)
+    for rid, where in queued.items():
+        if rid in st and st[rid]["state"] in (store.TO_RUN, store.RERUN):
+            st[rid] = {**st[rid], "state": store.QUEUED, "reason": f"array task {where}"}
+    return st
 
 
 def runs_to_do(cfg: Config, tier: str, device: str, tasks=None, resim=(), repeats=None) -> list[str]:
