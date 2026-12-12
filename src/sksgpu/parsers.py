@@ -40,8 +40,34 @@ def hms_to_s(text: str) -> float | None:
     return h * 3600 + int(m.group(2)) * 60 + float(m.group(3))
 
 
+# WSClean >= 3.8 ends with a table of its stages (lines prefixed by a timestamp with -log-time):
+#   Job timings of the whole run (wall time 350.030 s):
+#     job type        jobs   wall (s)  total run (s)  longest (s)
+#     deconvolution      3    220.863        220.863      127.078
+_WSC_HEAD = re.compile(r"Job timings of the whole run \(wall time\s*([\d.]+)\s*s\)")
+_WSC_ROW = re.compile(r"^\s*([a-z][a-z ]*?)\s+(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*$")
+_WSC_STAMP = re.compile(r"^\s*\d{4}-\w{3}-\d{1,2} [\d:.]+\s?")
+
+
 def parse_wsclean(text: str) -> dict:
-    out = {}
+    """Stage wall times (``<stage>_s``, e.g. ``deconvolution_s``, ``invert_s``) and
+    ``total_s`` from WSClean's job-timings table; older WSClean's one-line summary
+    otherwise."""
+    out: dict = {}
+    heads = list(_WSC_HEAD.finditer(text))
+    if heads:
+        out["total_s"] = float(heads[-1].group(1))
+        for line in text[heads[-1].end() :].splitlines()[1:]:
+            line = _WSC_STAMP.sub("", line)
+            if "job type" in line:
+                continue  # the column headings
+            m = _WSC_ROW.match(line)
+            if not m:
+                break  # end of the table
+            name = m.group(1).strip().replace(" ", "_")
+            out[f"{name}_s"] = float(m.group(3))  # wall: time in which a job of this type ran
+            out[f"{name}_jobs"] = int(m.group(2))
+        return out
     m = re.findall(r"Inversion:\s*([\d:.]+),\s*prediction:\s*([\d:.]+),\s*deconvolution:\s*([\d:.]+)", text)
     if m:
         inv, pred, dec = m[-1]
