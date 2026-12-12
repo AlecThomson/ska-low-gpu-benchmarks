@@ -377,3 +377,69 @@ def test_tier_l_tasks_get_a_week(cfg, tmp_path, monkeypatch):
         assert "#SBATCH --cpus-per-task=64" in text and "#SBATCH --mem=450G" in text
     # Tier M keeps the devices' 24 h, and L runs get 7 days less an hour.
     assert cli.tier_limit_s(cfg, "L") == 601200 and cli.tier_limit_s(cfg, "M") == 82800
+
+
+def test_submit_leaves_out_runs_still_queued_in_earlier_arrays(cfg, tmp_path, monkeypatch, capsys):
+    from sksgpu import cli, monitor
+    from sksgpu.planner import build_plan
+
+    env = tmp_path / "t.env"
+    env.write_text(f"SKSGPU_SLURM_ACCOUNT=abc\nSKSGPU_DATA={tmp_path}/data\n")
+    for k in ("SKSGPU_SLURM_ACCOUNT", "SKSGPU_DATA", "SKSGPU_SLURM_QOS_SMALL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(cli, "dataset_stamps", lambda c, s: {})
+    gpu = [s.run_id for s in build_plan(cfg, "S", device="gpu").specs]
+    jobs = tmp_path / "data" / "sksgpu" / "results" / "S" / "jobs"
+    jobs.mkdir(parents=True)
+    # An earlier array with its run ids recorded: task 0 (gpu[0]) still pending, task 1
+    # (gpu[1]) gone from the queue (it failed before writing anything): to run again.
+    # An older array without recorded ids: task 1 (gpu[3]) running, read from Slurm's script.
+    subs = [
+        {"step": "arrays", "jobs": [{"id": "100", "name": "sksgpu-S-gpu", "array": 2, "run_ids": gpu[:2]}]},
+        {"step": "arrays", "jobs": [{"id": "200", "name": "sksgpu-S-gpu", "array": 2}]},
+    ]
+    (jobs / "submitted.jsonl").write_text("".join(json.dumps(s) + "\n" for s in subs))
+    calls = []
+
+    def ask(cmd):
+        calls.append(cmd[0])
+        if cmd[0] == "squeue":
+            return "100_0|PENDING\n200_1|RUNNING\n999_0|PENDING\n", None
+        if cmd[:3] == ["scontrol", "write", "batch_script"] and cmd[3] == "200":
+            return f"#!/bin/bash\nids=({gpu[2]} {gpu[3]}) && sksgpu run --run-id x\n", None
+        return "", "unexpected"
+
+    monkeypatch.setattr(monitor, "_ask", ask)
+    monkeypatch.setattr(monitor.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert monitor.queued_run_ids(jobs, "S") == (
+        {gpu[0]: "100_0 pending", gpu[3]: "200_1 running"},
+        [],
+        None,
+    )
+    assert cli.main(["--env-file", str(env), "submit", "--tier", "S", "--step", "arrays", "--device", "gpu",
+                     "--dry-run"]) == 0  # fmt: skip
+    out = capsys.readouterr().out
+    assert "2 runs already queued or running in earlier arrays: left out" in out
+    arr = (jobs / "sksgpu-S-gpu.sbatch").read_text()
+    left = [r for r in gpu if r not in (gpu[0], gpu[3])]
+    assert f"ids=({' '.join(left)})" in arr
+    here = Config.load()  # with the test's data directory (set from the env file)
+    st = cli.run_states(here, "S", build_plan(here, "S", device="gpu").specs)
+    assert st[gpu[0]]["state"] == "queued" and st[gpu[0]]["reason"] == "array task 100_0 pending"
+    assert st[gpu[1]]["state"] == "to run"
+
+    # Slurm not answering: nothing is taken as queued, and submit says so.
+    monkeypatch.setattr(monitor, "_ask", lambda cmd: ("", "squeue didn't answer within 30 s"))
+    assert monitor.queued_run_ids(jobs, "S") == ({}, [], "squeue didn't answer within 30 s")
+    assert cli.main(["--env-file", str(env), "submit", "--tier", "S", "--step", "arrays", "--device", "gpu",
+                     "--dry-run"]) == 0  # fmt: skip
+    assert "couldn't ask Slurm what is queued" in capsys.readouterr().out
+    assert f"ids=({' '.join(gpu)})" in (jobs / "sksgpu-S-gpu.sbatch").read_text()
+
+
+def test_task_lines_and_script_ids():
+    from sksgpu.monitor import parse_task_lines, script_run_ids
+
+    assert parse_task_lines("5_3|PENDING\n7|RUNNING\n5_[4-6]|PENDING\n") == {("5", 3): "PENDING"}
+    assert script_run_ids("set -e\nids=(a1 b2 c3) && run") == ["a1", "b2", "c3"]
+    assert script_run_ids("no array here") is None

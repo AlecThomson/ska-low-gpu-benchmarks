@@ -6,6 +6,8 @@
   reasons), array tasks counted per state, and whether Slurm answered.
 * ``latest_results`` / ``tally``: each planned run's newest result on the
   current version of its dataset, counted per task and device.
+* ``queued_run_ids``: runs whose array task is still pending or running, so
+  ``submit`` doesn't queue them again.
 * ``now_running``: what each running array task is doing, from its log.
 * ``clean_log``: a run's log without the ``/usr/bin/time -v`` block and
   apptainer's INFO lines.
@@ -14,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import getpass
 import json
 import logging
 import re
@@ -132,6 +135,63 @@ def slurm_jobs(ids: list[str]) -> tuple[dict[str, list[dict]], dict[str, str], s
         queue, qerr = _ask(["squeue", "-h", "-j", joined, "-o", "%i|%T|%r"])
         err = err or qerr
     return parse_sacct(acct), parse_squeue(queue), err
+
+
+_IDS = re.compile(r"\bids=\(([^)]*)\)")
+
+
+def parse_task_lines(text: str) -> dict[tuple[str, int], str]:
+    """``squeue -h -r -o %i|%T`` -> {(job id, array index): state}, for array tasks."""
+    out = {}
+    for line in text.splitlines():
+        parts = line.strip().split("|")
+        if len(parts) >= 2 and "_" in parts[0]:
+            job, _, index = parts[0].partition("_")
+            if index.isdigit():
+                out[(job, int(index))] = parts[1]
+    return out
+
+
+def script_run_ids(script: str) -> list[str] | None:
+    """The run ids an array job script hands its tasks (the ``ids=(...)`` line that
+    ``slurm.array_job`` writes), or None if it has none."""
+    m = _IDS.search(script)
+    return m.group(1).split() if m else None
+
+
+def queued_run_ids(jobs_dir: Path, tier: str) -> tuple[dict[str, str], list[str], str | None]:
+    """Runs whose array task (from an earlier ``submit`` of this tier) Slurm still has
+    pending or running: {run id: "<job>_<index> <state>"}. Also the arrays whose run ids
+    couldn't be read, and an error when Slurm didn't answer (then nothing is known to be
+    queued). Empty, no error, without Slurm here.
+
+    A run gets a database row only once its task starts, so without this a queued run
+    looks "to run" and ``submit`` would queue it again."""
+    names = {f"sksgpu-{tier}-cpu", f"sksgpu-{tier}-gpu"}
+    arrays = {}  # job id -> its run ids (None: not recorded; read from Slurm's copy of the script)
+    for sub in submissions(jobs_dir):
+        for job in sub.get("jobs") or []:
+            if job.get("array") and job.get("name") in names and str(job.get("id") or "").isdigit():
+                arrays[str(job["id"])] = job.get("run_ids")
+    if not arrays or not shutil.which("squeue"):
+        return {}, [], None
+    text, err = _ask(["squeue", "-h", "-r", "-u", getpass.getuser(), "-o", "%i|%T"])
+    if err:
+        return {}, [], err
+    live = {k: v for k, v in parse_task_lines(text).items() if k[0] in arrays and v in ACTIVE}
+    out, unread = {}, []
+    for job in sorted({j for j, _ in live}):
+        ids = arrays[job]
+        if ids is None:  # submitted before run ids were recorded
+            script, serr = _ask(["scontrol", "write", "batch_script", job, "-"])
+            ids = None if serr else script_run_ids(script)
+        if not ids:
+            unread.append(job)
+            continue
+        for (j, index), state in live.items():
+            if j == job and index < len(ids):
+                out[ids[index]] = f"{job}_{index} {state.lower()}"
+    return out, unread, None
 
 
 def slurm_states(job_ids: list[str], since: str | None = None) -> dict[str, str]:

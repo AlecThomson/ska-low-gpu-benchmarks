@@ -53,6 +53,7 @@ create table if not exists marks (
 # Run states. "running" is an attempt Slurm still has; "final" a timeout (a result).
 TO_RUN, DONE, FINAL, RERUN, RUNNING, SKIPPED = "to run", "done", "final", "needs re-run", "running", "skipped"
 STARTED = "started"  # the status of an attempt's first row, written before anything runs
+QUEUED = "queued"  # to run, but already waiting (or starting) in an earlier array
 SLURM_LIVE = {"PENDING", "RUNNING", "CONFIGURING", "COMPLETING", "REQUEUED", "RESIZING", "SUSPENDED"}
 
 
