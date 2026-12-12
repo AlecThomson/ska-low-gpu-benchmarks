@@ -141,24 +141,37 @@ def _aterm(cfg, point, ds, device) -> RunSpec:
     )
 
 
-def _clean(cfg, point, ds, tool, device, gargs) -> RunSpec:
+def _clean(cfg, point, ds, tool, device, gargs, variant: str = "release") -> RunSpec:
     """A real clean: a fixed number of major cycles, each gridding the residuals and
     degridding the model, in one WSClean run, so fixed costs (reading and reordering the
     data, compiling IDG's GPU kernels) are spread over many passes, as in a pipeline.
     The minor cycles (deconvolution) run on the CPU whatever the gridder; WSClean
-    reports their time apart (deconvolution_s)."""
+    reports their time apart (deconvolution_s). Images larger than
+    ``clean.parallel_deconvolution`` are deconvolved as parallel sub-images (as a
+    pipeline would); otherwise Radler's minor loop runs on one core.
+
+    ``variant="gpu-node"``: a CPU gridder run on a GPU node (the host control), so
+    GPU and CPU gridders can be compared on the same host."""
     c = cfg.tools.get("clean") or {}
     niter, nmiter, mgain = (
         int(c.get("niter", 10000)),
         int(c.get("major_cycles", 5)),
         float(c.get("mgain", 0.8)),
     )
+    params = {**base_params(point, ds), "niter": niter, "major_cycles": nmiter, "mgain": mgain}
+    pdec = int(c.get("parallel_deconvolution", 0) or 0)
+    extra = []
+    if pdec and int(point["image_size"]) > pdec:
+        # Recorded only where it applies: smaller images run exactly as before.
+        params["parallel_deconvolution"] = pdec
+        extra = ["-parallel-deconvolution", str(pdec)]
     return RunSpec(
         task="clean",
         tool=tool,
         stage_factor=3.0,  # + the model and its reordered copy
         device=device,
-        params={**base_params(point, ds), "niter": niter, "major_cycles": nmiter, "mgain": mgain},
+        variant=variant,
+        params=params,
         argv=[
             "wsclean",
             "-name",
@@ -171,6 +184,7 @@ def _clean(cfg, point, ds, tool, device, gargs) -> RunSpec:
             str(nmiter),
             "-mgain",
             str(mgain),
+            *extra,
             *gargs,
             *_common(point, "wgridder" in gargs),
             "{ms}",
@@ -179,17 +193,25 @@ def _clean(cfg, point, ds, tool, device, gargs) -> RunSpec:
         dataset=ds.name,
         parser="wsclean",
         setup=[["bash", "-c", "rm -f {out}/img-*.fits"]],
-        use_gpu=device == "gpu",
+        use_gpu=device == "gpu" and variant != "gpu-node",
         validate={"kind": "exists", "paths": ["{out}/img-image.fits"]},
     )
 
 
 def clean_specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
-    return [
+    out = [
         _clean(cfg, point, ds, tool, dev, gargs)
         for (tool, dev), gargs in GRIDDERS.items()
         if dev in device_list
     ]
+    if "gpu" in device_list:
+        # Host control: the CPU gridders again, on a GPU node (in the GPU array).
+        out += [
+            _clean(cfg, point, ds, tool, "gpu", gargs, variant="gpu-node")
+            for (tool, dev), gargs in GRIDDERS.items()
+            if dev == "cpu"
+        ]
+    return out
 
 
 def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:

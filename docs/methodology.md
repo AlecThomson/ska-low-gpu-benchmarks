@@ -94,9 +94,11 @@ timesteps follow from them.
   [containers/README.md](../containers/README.md)).
 - **Timing.** Each run starts with one untimed warm-up, then reports the median
   and interquartile range of at least 3 repeats. Wall time is the main number.
-  Stage times reported by the tools are kept too (WSClean inversion and
-  prediction, DP3 per step, hyperdrive per stage), with GPU utilisation, power
-  and energy, and CPU package energy (RAPL) where it can be read.
+  Stage times reported by the tools are kept too (WSClean's job timings:
+  invert, predict, psf, deconvolution, reorder; DP3 per step; hyperdrive per
+  stage), with GPU utilisation, power and energy, and CPU package energy (RAPL)
+  where it can be read. `sksgpu reparse` reads them again from the kept logs
+  after a parser fix.
 - **I/O.** Datasets are copied from the shared disk (`storage.archive`) to
   node-local storage (`storage.fast`) before timing. A read-only DP3 pass over
   each dataset gives the I/O floor.
@@ -135,6 +137,23 @@ timesteps follow from them.
   its elements 0..n-1 and use the wrong patterns. The substation axes are
   measured with the `analytic` and `eep-grid` beams, which are the same for
   every element.
+- **WSClean threads.** `-j` is WSClean's whole thread budget, and with one
+  image (one channel, Stokes I) the gridder gets all of it: wgridder and IDG
+  both run with `-j` threads. `-parallel-gridding` would only split those threads
+  between images we don't have, and `-parallel-reordering` works across
+  Measurement Sets (we have one), so neither is used. Radler's minor loop is a
+  serial chain of components, so clean uses `-parallel-deconvolution
+  <clean.parallel_deconvolution>` (1024 by default) on larger images, as a
+  pipeline would; every gridder gets the same setting. Gridding-only runs use
+  about one core even with 32 threads available: most of their time is reading
+  and weighting the data around the gridding kernel.
+- **Host control.** The GPU nodes have a different CPU from the CPU nodes, and
+  WSClean's deconvolution and data handling run on the CPU whatever the
+  gridder. So the clean task also runs the CPU gridders on a GPU node
+  (`variant` `gpu-node`, in the GPU array, without the GPU): GPU vs CPU gridder
+  on the same host is the gridder alone, and the same CPU gridder on both node
+  types is the host. These runs are never counted as GPU results; they are in
+  `host_control.csv` and the report's "Same tools on both node types".
 - **A-terms use the `analytic` beam only.** WSClean 3.8 can only select
   EveryBeam's default element model for an OSKAR telescope, which is
   `oskar_dipole_cos`.

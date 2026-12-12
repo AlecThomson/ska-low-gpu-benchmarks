@@ -25,6 +25,7 @@ from .aggregate import (
     WORK_UNITS,
     add_allocation,
     best_speedup_table,
+    host_control_table,
     load_records,
     points_frame,
     runs_frame,
@@ -366,6 +367,7 @@ def write_report(
     points = add_allocation(points_frame(runs, include_invalid=include_invalid))
     speed = speedup_table(points)
     best = best_speedup_table(points)
+    host = host_control_table(points)
     allocation = (
         {
             dev: (float(g["cores"].median()), float(g["gpus"].median()))
@@ -382,6 +384,7 @@ def write_report(
         ("points", points),
         ("speedups", speed),
         ("best_speedups", best),
+        ("host_control", host),
         ("axis_fits", fits),
     ):
         df.to_csv(out_dir / f"{name}.csv", index=False)
@@ -494,6 +497,15 @@ def write_report(
             ],
         )
     )
+    if not host.empty:
+        md.append("\n### Same tools on both node types\n\n")
+        md.append(
+            "The GPU nodes have a different CPU from the CPU nodes, so the CPU tools also ran on a "
+            "GPU node (in CPU mode, `variant` gpu-node). GPU tool vs CPU tool on the GPU node is "
+            "the tool alone; the same CPU tool on both nodes is the host. Stage times are WSClean's "
+            "own; deconvolution always runs on the CPU. Also in `host_control.csv`.\n\n"
+        )
+        md.append(md_table(host, list(host.columns)))
     md.append("\n## Runtime vs parameters\n")
     md.append(axis_sections(points, out_dir / "plots") if not points.empty else "_no data_\n")
     md.append("\n## Scaling\n\nPower-law slope b in T ∝ x^b along each sweep axis:\n\n")
@@ -545,6 +557,8 @@ def write_report(
 
     write_dashboard(
         out_dir,
-        dashboard_data(tier, points, speed, best, versions_data(records), not_done, environment_data(runs)),
+        dashboard_data(
+            tier, points, speed, best, versions_data(records), not_done, environment_data(runs), host
+        ),
     )
     return path
