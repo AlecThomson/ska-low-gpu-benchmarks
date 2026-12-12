@@ -151,7 +151,8 @@ def _clean(cfg, point, ds, tool, device, gargs, variant: str = "release") -> Run
     pipeline would); otherwise Radler's minor loop runs on one core.
 
     ``variant="gpu-node"``: a CPU gridder run on a GPU node (the host control), so
-    GPU and CPU gridders can be compared on the same host."""
+    GPU and CPU gridders can be compared on the same host: the same GPU image and
+    WSClean build as the GPU runs, with a CPU gridder selected."""
     c = cfg.tools.get("clean") or {}
     niter, nmiter, mgain = (
         int(c.get("niter", 10000)),
@@ -193,7 +194,9 @@ def _clean(cfg, point, ds, tool, device, gargs, variant: str = "release") -> Run
         dataset=ds.name,
         parser="wsclean",
         setup=[["bash", "-c", "rm -f {out}/img-*.fits"]],
-        use_gpu=device == "gpu" and variant != "gpu-node",
+        # GPU-node runs all need the container's GPU flag, the host control too: the GPU
+        # image's WSClean links the CUDA driver, whichever gridder it runs.
+        use_gpu=device == "gpu",
         validate={"kind": "exists", "paths": ["{out}/img-image.fits"]},
     )
 

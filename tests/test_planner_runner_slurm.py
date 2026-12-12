@@ -481,8 +481,12 @@ def test_clean_and_tier_l_aterm_sweeps(cfg, env_dirs):
     for sp in clean:
         a = " ".join(sp.argv)
         assert "-nmiter 5" in a and "-niter 10000" in a and sp.params["major_cycles"] == 5
-        assert sp.use_gpu == (sp.device == "gpu" and sp.variant == "release")
-        assert ("-idg-mode gpu" in a or "-idg-mode hybrid" in a) == sp.use_gpu
+        # Every GPU-node run gets the GPU flag (its image's WSClean needs the CUDA driver);
+        # the host control selects a CPU gridder.
+        assert sp.use_gpu == (sp.device == "gpu")
+        assert ("-idg-mode gpu" in a or "-idg-mode hybrid" in a) == (
+            sp.device == "gpu" and sp.variant == "release"
+        )
         # Sub-image deconvolution only above 1024 pixels, and recorded where it applies.
         big_image = sp.params["image_size"] > 1024
         assert ("-parallel-deconvolution 1024" in a) == big_image

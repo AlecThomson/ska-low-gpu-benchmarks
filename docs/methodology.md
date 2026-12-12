@@ -150,7 +150,7 @@ timesteps follow from them.
 - **Host control.** The GPU nodes have a different CPU from the CPU nodes, and
   WSClean's deconvolution and data handling run on the CPU whatever the
   gridder. So the clean task also runs the CPU gridders on a GPU node
-  (`variant` `gpu-node`, in the GPU array, without the GPU): GPU vs CPU gridder
+  (`variant` `gpu-node`, in the GPU array, with the same GPU image and WSClean build, a CPU gridder selected): GPU vs CPU gridder
   on the same host is the gridder alone, and the same CPU gridder on both node
   types is the host. These runs are never counted as GPU results; they are in
   `host_control.csv` and the report's "Same tools on both node types".
