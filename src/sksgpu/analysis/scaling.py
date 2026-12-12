@@ -188,7 +188,7 @@ def project(
             count = float(reps[rk]) * n_sub
             best = {}
             for key, m in models.items():
-                if key[0] != task:
+                if key[0] != task or key[3] == "gpu-node":  # host control: not a GPU result
                     continue
                 if (
                     len(key) > 4

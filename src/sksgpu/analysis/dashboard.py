@@ -91,6 +91,8 @@ def task_rows(points: pd.DataFrame) -> list[dict]:
     out = []
     for t in tasks:
         sub = points[points["task"] == t]
+        if "variant" in sub:
+            sub = sub[sub["variant"] != "gpu-node"]  # the host control: CPU tools, listed under CPU
         tools = {d: sorted(set(sub[sub["device"] == d]["tool"])) for d in ("cpu", "gpu")}
         out.append({"task": t, "what": TASKS.get(t, ""), "cpu_tools": ", ".join(tools["cpu"]),
                     "gpu_tools": ", ".join(tools["gpu"])})  # fmt: skip
@@ -102,7 +104,7 @@ RUN_FIELDS = (
     "pixel_scale_arcsec", "epsilon", "n_dir", "n_station", "n_baseline", "n_chan", "n_time", "n_vis",
     "wall_s", "wall_q1", "wall_q3", "n_repeats", "measured_once", "valid", "peak_rss_gb",
     "gpu_util_mean_pct", "gpu_energy_j", "cpu_energy_j", "cores", "gpus", "hostname", "cpu_model",
-    "gpu_model", "code_commit", "attempt", "throughput", "staged_on",
+    "gpu_model", "code_commit", "attempt", "throughput", "staged_on", "variant",
 )  # fmt: skip
 
 
@@ -204,6 +206,7 @@ def dashboard_data(
     versions: dict | None = None,
     not_done: list[dict] | None = None,
     environment: list[dict] | None = None,
+    host: pd.DataFrame | None = None,
 ) -> dict:
     return {
         "tier": tier,
@@ -213,6 +216,7 @@ def dashboard_data(
         "pairs": _rows(speed),
         "best": _rows(best),
         "not_done": [_clean(x) for x in (not_done or [])],
+        "host": _rows(host) if host is not None else [],
         "versions": _clean(versions or {}),
         "environment": _clean(environment or []),
         "axes": {k: {"col": c, "label": lbl} for k, (c, lbl) in AXIS_X.items()},
@@ -280,7 +284,7 @@ button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 <h1>SKA-Low GPU vs CPU benchmarks: tier <span id="tier"></span></h1>
 <div class="muted small" id="meta"></div>
 </header>
-<nav><a href="#headline">Headline</a><a href="#measured">What's measured</a><a href="#scaling">Scaling</a><a href="#explorer">Explorer</a><a href="#notdone">Not done</a><a href="#versions">Versions</a><a href="#method">Method</a>
+<nav><a href="#headline">Headline</a><a href="#measured">What's measured</a><a href="#scaling">Scaling</a><a href="#explorer">Explorer</a><a href="#host" id="host-link">Same host</a><a href="#notdone">Not done</a><a href="#versions">Versions</a><a href="#method">Method</a>
 <button id="theme" class="small" title="light / dark">◐</button></nav>
 
 <section id="headline"><h2>Headline numbers</h2>
@@ -313,6 +317,10 @@ button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 <div class="scroll"><table id="pairs"></table></div>
 <div id="detail"></div>
 </section>
+
+<section id="host"><h2>Same tools on both node types</h2>
+<p class="small muted">The GPU nodes have a different CPU from the CPU nodes. Here the CPU tools also ran on a GPU node (in CPU mode), so a GPU tool can be compared with a CPU tool on the same host, and the host's own effect read off the same tool on both nodes. Stage times are WSClean's own; deconvolution always runs on the CPU.</p>
+<div class="scroll" style="max-height:420px"><table id="hc"></table></div></section>
 
 <section id="notdone"><h2>Runs not done</h2><p class="small muted">Not in the numbers above: their state and the reason, from the results database.</p>
 <div class="scroll" style="max-height:360px"><table id="nd"></table></div></section>
@@ -407,7 +415,7 @@ $('#mode-same').onclick = () => { mode='same'; $('#mode-same').classList.add('on
 $('#mode-best').onclick = () => { mode='best'; $('#mode-best').classList.add('on'); $('#mode-same').classList.remove('on'); drawPairs(); };
 function runCard(r, title) {
   if (!r) return `<div><b>${title}</b><div class="muted small">details not recorded</div></div>`;
-  const kv = [['run', r.run_id], ['tool', r.tool], ['wall (median)', fmt(r.wall_s)+' s'], ['spread (IQR)', r.measured_once ? 'measured once' : `${fmt(r.wall_q1)}–${fmt(r.wall_q3)} s over ${r.n_repeats} repeats`],
+  const kv = [['run', r.run_id], ['tool', r.variant==='gpu-node' ? r.tool+' (CPU tool on a GPU node)' : r.tool], ['wall (median)', fmt(r.wall_s)+' s'], ['spread (IQR)', r.measured_once ? 'measured once' : `${fmt(r.wall_q1)}–${fmt(r.wall_q3)} s over ${r.n_repeats} repeats`],
     ['peak memory', r.peak_rss_gb!=null ? fmt(r.peak_rss_gb)+' GB' : '–'], ['GPU utilisation', r.gpu_util_mean_pct!=null ? fmt(r.gpu_util_mean_pct)+' %' : '–'],
     ['GPU energy', r.gpu_energy_j!=null ? fmt(r.gpu_energy_j)+' J' : '–'], ['CPU energy', r.cpu_energy_j!=null ? fmt(r.cpu_energy_j)+' J' : '–'],
     ['cores / GPUs', `${fmt(r.cores)} / ${fmt(r.gpus)}`], ['node', r.hostname], ['data on', r.staged_on==='scratch' ? 'shared scratch (did not fit on local disk)' : (r.staged_on || 'local disk')], ['CPU', r.cpu_model], ['GPU', r.gpu_model], ['code', r.code_commit], ['valid', r.valid==null ? 'not judged' : r.valid]];
@@ -434,13 +442,13 @@ function drawScaling() {
   const task=$('#s-task').value, axis=$('#s-axis').value; if (!axis) return;
   const col = D.axes[axis].col, cat = col==='beam';
   const pts = D.runs.filter(r => r.task===task && (r.axes||[]).includes(axis) && r[col]!=null);
-  const groups = {}; pts.forEach(r => (groups[r.tool+' / '+r.device] ||= []).push(r));
+  const groups = {}; pts.forEach(r => (groups[r.tool+' / '+r.device+(r.variant==='gpu-node' ? ' (CPU mode)' : '')] ||= []).push(r));
   const cs = getComputedStyle(document.documentElement), ink = cs.getPropertyValue('--ink'), line = cs.getPropertyValue('--line');
   const lay = (yt) => ({margin:{t:30,r:10,b:50,l:60}, paper_bgcolor:'rgba(0,0,0,0)', plot_bgcolor:'rgba(0,0,0,0)', font:{color:ink}, legend:{orientation:'h', y:-0.25},
     xaxis:{title:D.axes[axis].label, type: cat ? 'category' : ($('#s-log').checked ? 'log' : 'linear'), gridcolor:line},
     yaxis:{title:yt, type:$('#s-log').checked ? 'log' : 'linear', gridcolor:line}});
   const tr = Object.entries(groups).map(([k, rs]) => { rs.sort((a,b) => a[col]>b[col]?1:-1);
-    return {x: rs.map(r => r[col]), y: rs.map(r => r.wall_s), name: k, mode:'lines+markers', line:{dash: k.endsWith('cpu') ? 'dot' : 'solid'},
+    return {x: rs.map(r => r[col]), y: rs.map(r => r.wall_s), name: k, mode:'lines+markers', line:{dash: (k.endsWith('cpu') || k.endsWith('(CPU mode)')) ? 'dot' : 'solid'},
             text: rs.map(r => r.run_id), hovertemplate:'%{x}: %{y:.3g} s<br>%{text}<extra>'+k+'</extra>'}; });
   Plotly.react('p-time', tr, {...lay('wall time [s]'), title:{text:'Wall time', font:{size:14}}}, {responsive:true, displaylogo:false});
   const pr = (mode==='same' ? D.pairs : D.best).filter(p => p.task===task);
@@ -452,7 +460,10 @@ function drawScaling() {
 }
 setAxes();
 
-// Not done; versions.
+// Same host; not done; versions.
+if ((D.host||[]).length) table('#hc', ['task','dataset','image_size','tool','node','mode','wall_s','int_deconvolution_s','int_invert_s','int_predict_s','int_psf_s','cpu_model'], D.host,
+  {wall_s:'wall [s]', int_deconvolution_s:'deconvolution [s]', int_invert_s:'invert [s]', int_predict_s:'predict [s]', int_psf_s:'psf [s]', cpu_model:'CPU'});
+else { $('#host').style.display='none'; $('#host-link').style.display='none'; }
 table('#nd', ['run_id','run','state','reason'], D.not_done);
 table('#vt', ['tool','version','kind','source','images'], D.versions.tools || []);
 table('#vi', ['image','target','revision','cflags','cuda_arch'], D.versions.images || [], {revision:'built from'});

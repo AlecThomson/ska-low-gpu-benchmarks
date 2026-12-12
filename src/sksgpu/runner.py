@@ -68,7 +68,8 @@ class RunSpec:
     def label(self) -> str:
         p = self.params
         bits = [f"{k}={p[k]}" for k in ("array", "n_chan", "n_time", "n_src", "beam", "image_size") if k in p]
-        return f"{self.task}/{self.tool}/{self.device} " + " ".join(bits)
+        tag = "" if self.variant == "release" else f" [{self.variant}]"
+        return f"{self.task}/{self.tool}/{self.device} " + " ".join(bits) + tag
 
 
 # ---------------------------------------------------------------------------

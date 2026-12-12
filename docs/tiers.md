@@ -56,7 +56,7 @@ one repeat.
 ## M: main benchmark
 
 Reference: `aa2_sub18_s`, 781 kHz bandwidth (one coarse channel), 120 s,
-1,000 sources, analytic beam, 4096-pixel image at 2″. 258 runs, 8 datasets,
+1,000 sources, analytic beam, 4096-pixel image at 2″. 264 runs, 8 datasets,
 86 GB.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Visibilities | Size |
@@ -81,7 +81,7 @@ Other sweeps, on the reference dataset:
 ## L: large datasets
 
 Reference: as M, but 3.125 MHz bandwidth, 480 s, 10,000 sources and an
-8192-pixel image. 139 runs, 4 datasets, 724 GB.
+8192-pixel image. 151 runs, 4 datasets, 724 GB.
 
 | Dataset | Array | Bandwidth | Channels | Duration | Timesteps | Visibilities | Size |
 |---|---|---|---|---|---|---|---|

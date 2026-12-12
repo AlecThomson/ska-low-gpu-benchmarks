@@ -469,15 +469,27 @@ def test_clean_and_tier_l_aterm_sweeps(cfg, env_dirs):
     m = build_plan(cfg, "M").specs
     clean = [sp for sp in m if sp.task == "clean"]
     # Every gridder, CPU and GPU, with the same fixed number of major cycles.
-    assert {(sp.tool, sp.device) for sp in clean} == {
-        ("wsclean-wgridder", "cpu"),
-        ("wsclean-idg", "cpu"),
-        ("wsclean-idg", "gpu"),
-        ("wsclean-idg-hybrid", "gpu"),
+    assert {(sp.tool, sp.device, sp.variant) for sp in clean} == {
+        ("wsclean-wgridder", "cpu", "release"),
+        ("wsclean-idg", "cpu", "release"),
+        ("wsclean-idg", "gpu", "release"),
+        ("wsclean-idg-hybrid", "gpu", "release"),
+        # The host control: the CPU gridders again, in the GPU array, without the GPU.
+        ("wsclean-wgridder", "gpu", "gpu-node"),
+        ("wsclean-idg", "gpu", "gpu-node"),
     }
     for sp in clean:
         a = " ".join(sp.argv)
         assert "-nmiter 5" in a and "-niter 10000" in a and sp.params["major_cycles"] == 5
+        assert sp.use_gpu == (sp.device == "gpu" and sp.variant == "release")
+        assert ("-idg-mode gpu" in a or "-idg-mode hybrid" in a) == sp.use_gpu
+        # Sub-image deconvolution only above 1024 pixels, and recorded where it applies.
+        big_image = sp.params["image_size"] > 1024
+        assert ("-parallel-deconvolution 1024" in a) == big_image
+        assert sp.params.get("parallel_deconvolution") == (1024 if big_image else None)
+    assert len({sp.run_id for sp in clean}) == len(clean)
+    assert "[gpu-node]" in next(sp for sp in clean if sp.variant == "gpu-node").label()
+    assert {sp.params["image_size"] for sp in clean} >= {1024, 4096}
     # Tier L: a-term imaging up to 32k and across the arrays; clean up to 16k.
     big = build_plan(cfg, "L").specs
     aterm = [sp for sp in big if sp.task == "gridding_aterm"]

@@ -181,6 +181,10 @@ clean:
   niter: 10000        # high enough that major_cycles is what stops it
   major_cycles: 5
   mgain: 0.8
+  # Images larger than this are deconvolved as sub-images of at most this size, in
+  # parallel (-parallel-deconvolution). Without it Radler's minor loop is one serial
+  # chain on one core. 0 turns it off.
+  parallel_deconvolution: 1024
 
 calibration:
   # The same solve budget for both tools: each stops when its solutions change by

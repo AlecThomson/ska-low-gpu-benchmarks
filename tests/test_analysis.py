@@ -223,6 +223,36 @@ def test_best_per_device_picks_the_fastest_tool_on_each():
     assert r.gpu_worth_cores == (50 * 32 - 5 * 32) / 5
 
 
+def test_host_control_runs_are_not_gpu_results_but_fill_the_host_table():
+    from sksgpu.analysis.aggregate import best_speedup_table, host_control_table, speedup_table
+
+    pts = _pts([
+        ("clean", "wsclean-idg", "cpu", "d1", 200.0),
+        ("clean", "wsclean-idg", "gpu", "d1", 350.0),
+        ("clean", "wsclean-idg", "gpu", "d1", 300.0),  # CPU IDG on a GPU node (below)
+        ("clean", "wsclean-wgridder", "cpu", "d1", 250.0),
+        ("calibrate", "hyperdrive", "cpu", "d1", 100.0),
+        ("calibrate", "hyperdrive", "gpu", "d1", 10.0),
+    ])  # fmt: skip
+    pts.loc[2, "variant"] = "gpu-node"
+    pts["int_deconvolution_s"] = [130.0, 220.0, 215.0, 135.0, None, None]
+    best = best_speedup_table(pts)
+    clean = best[best["task"] == "clean"].iloc[0]
+    assert (clean.gpu_tool, clean.gpu_s) == ("wsclean-idg", 350.0)  # never the CPU tool on a GPU node
+    speed = speedup_table(pts)
+    assert set(speed[speed["task"] == "clean"]["variant"]) == {"release"} and len(speed) == 2
+    host = host_control_table(pts)
+    assert set(host["task"]) == {"clean"}
+    got = {(r.tool, r.node, r.mode): (r.wall_s, r.int_deconvolution_s) for r in host.itertuples()}
+    assert got == {
+        ("wsclean-idg", "CPU node", "CPU tool"): (200.0, 130.0),
+        ("wsclean-idg", "GPU node", "GPU tool"): (350.0, 220.0),
+        ("wsclean-idg", "GPU node", "CPU tool"): (300.0, 215.0),
+        ("wsclean-wgridder", "CPU node", "CPU tool"): (250.0, 135.0),
+    }
+    assert host_control_table(pts[pts["variant"] == "release"]).empty
+
+
 def test_headline_section_reports_medians_and_flags_low_break_even():
     from sksgpu.analysis.aggregate import best_speedup_table, speedup_table
     from sksgpu.analysis.report import headline_section, plain_break_even

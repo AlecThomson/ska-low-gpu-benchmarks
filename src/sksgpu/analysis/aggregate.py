@@ -273,6 +273,39 @@ def speedup_table(points: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+# The variant of a CPU tool run on a GPU node (the host control).
+HOST_CONTROL = "gpu-node"
+HOST_STAGES = ("int_deconvolution_s", "int_invert_s", "int_predict_s", "int_psf_s")
+
+
+def host_control_table(points: pd.DataFrame) -> pd.DataFrame:
+    """The same measurement on both node types, where host-control runs exist: each
+    tool on the CPU node, CPU tools on the GPU node, and GPU tools, with wall time and
+    the main stages. Separates the gridder from the host it ran on."""
+    if points.empty or "variant" not in points or not (points["variant"] == HOST_CONTROL).any():
+        return pd.DataFrame()
+    cols = [c for c in PAIR_COLUMNS if c in points]
+    keys = points.loc[points["variant"] == HOST_CONTROL, ["task", *cols]].drop_duplicates()
+    sel = points.merge(keys, on=["task", *cols])
+    node = sel["device"].map({"cpu": "CPU node", "gpu": "GPU node"})
+    mode = sel.apply(
+        lambda r: "CPU tool" if r["device"] == "cpu" or r["variant"] == HOST_CONTROL else "GPU tool", axis=1
+    )
+    out = sel.assign(node=node, mode=mode)
+    keep = [
+        "task",
+        *cols,
+        "tool",
+        "node",
+        "mode",
+        "wall_s",
+        *[c for c in HOST_STAGES if c in sel],
+        "cpu_model",
+    ]
+    keep = [c for c in keep if c in out]
+    return out[keep].sort_values(["task", *cols, "tool", "node"]).reset_index(drop=True)
+
+
 # Parameters that make two points the same measurement, whatever the tool.
 PAIR_COLUMNS = ("dataset", "n_src", "beam", "image_size", "pixel_scale_arcsec", "epsilon", "n_dir")
 
@@ -282,6 +315,8 @@ def best_speedup_table(points: pd.DataFrame) -> pd.DataFrame:
     e.g. GPU hyperdrive vs CPU DP3), with the speedup and the break-even GPU price."""
     if points.empty:
         return pd.DataFrame()
+    if "variant" in points:
+        points = points[points["variant"] != HOST_CONTROL]  # CPU tools on a GPU node: not GPU results
     cols = [c for c in PAIR_COLUMNS if c in points]
     rows = []
     for keys, grp in points.groupby(["task", *cols], dropna=False):
