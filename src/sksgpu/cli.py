@@ -1229,14 +1229,21 @@ def cmd_mark(cfg: Config, args) -> int:
     from . import store
     from .planner import build_plan
 
-    known = {s.run_id for s in build_plan(cfg, args.tier).specs}
-    unknown = [r for r in args.run_ids if r not in known]
+    specs = build_plan(cfg, args.tier).specs
+    known = {s.run_id for s in specs}
+    run_ids = list(args.run_ids)
+    if args.container:  # every run in this container image (e.g. after a fix to how it runs)
+        run_ids += [s.run_id for s in specs if s.container == args.container and s.run_id not in run_ids]
+    if not run_ids:
+        print("no runs given: name run ids, or --container")
+        return 1
+    unknown = [r for r in run_ids if r not in known]
     if unknown:
         print(f"not runs of tier {args.tier}: {', '.join(unknown)}")
         return 1
     action = "rerun" if args.rerun else ("skip" if args.skip else "clear")
-    store.mark(store.connect(cfg), args.tier, args.run_ids, action, args.reason or "")
-    print(f"marked {len(args.run_ids)} runs: {action}" + (f" ({args.reason})" if args.reason else ""))
+    store.mark(store.connect(cfg), args.tier, run_ids, action, args.reason or "")
+    print(f"marked {len(run_ids)} runs: {action}" + (f" ({args.reason})" if args.reason else ""))
     return 0
 
 
@@ -1485,7 +1492,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--device", choices=["cpu", "gpu"])
 
     sp = tiered("mark", cmd_mark, "record a decision on runs: re-run, skip, or clear")
-    sp.add_argument("run_ids", nargs="+")
+    sp.add_argument("run_ids", nargs="*")
+    sp.add_argument("--container", help="also every run in this container image (e.g. astron)")
     g = sp.add_mutually_exclusive_group(required=True)
     g.add_argument("--rerun", action="store_true")
     g.add_argument("--skip", action="store_true")
