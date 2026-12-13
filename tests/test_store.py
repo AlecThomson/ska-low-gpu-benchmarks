@@ -205,3 +205,23 @@ def test_reparse_fills_stage_times_from_kept_logs_only_if_the_log_is_the_records
     assert store.reparse(db, "M", parser_of, parse) == (0, 2)  # nothing new the second time
     assert store.import_files(db, tmp_path, "M") == 0
     assert len(store.records(db, "M")) == 3
+
+
+def test_mark_every_run_in_a_container_for_rerun(cfg, tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from sksgpu import cli
+    from sksgpu.planner import build_plan
+
+    db = store.connect(path=tmp_path / "db.sqlite")
+    monkeypatch.setattr(store, "connect", lambda *a, **k: db)
+    specs = build_plan(cfg, "S").specs
+    astron = {s.run_id for s in specs if s.container == "astron"}
+    assert astron and astron != {s.run_id for s in specs}
+    args = SimpleNamespace(tier="S", run_ids=[], container="astron", rerun=True, skip=False, clear=False,
+                           reason="pinned to one CPU")  # fmt: skip
+    assert cli.cmd_mark(cfg, args) == 0
+    assert f"marked {len(astron)} runs: rerun" in capsys.readouterr().out
+    marked = {r for (r,) in db.execute("select run_id from marks where action = 'rerun'")}
+    assert marked == astron
+    assert cli.cmd_mark(cfg, SimpleNamespace(**{**vars(args), "container": None})) == 1  # nothing named

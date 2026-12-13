@@ -142,11 +142,17 @@ def test_containers_get_everybeam_datadir():
 
     spec = RunSpec("calibrate", "dp3", "cpu", {}, ["DP3"], container="astron")
     cmd = wrap_command(spec, ["DP3"], {"containers": {"astron": "/x/astron.sif"}})
-    i = cmd.index("--env")
-    assert cmd[i + 1] == "EVERYBEAM_DATADIR=/opt/everybeam/share/everybeam" and cmd[-2:] == [
-        "/x/astron.sif",
-        "DP3",
-    ]
+    env = [cmd[i + 1] for i, c in enumerate(cmd) if c == "--env"]
+    assert "EVERYBEAM_DATADIR=/opt/everybeam/share/everybeam" in env
+    # The image sets OMP_PROC_BIND=true, which pins every thread to one CPU: always undone.
+    assert "OMP_PROC_BIND=false" in env
+    assert cmd[-2:] == ["/x/astron.sif", "DP3"]
+    # Config env adds to these, and can't drop the OMP_PROC_BIND override by leaving it out.
+    cmd = wrap_command(
+        spec, ["DP3"], {"containers": {"astron": "/x/a.sif"}, "apptainer": {"env": {"X": "1"}}}
+    )
+    env = [cmd[i + 1] for i, c in enumerate(cmd) if c == "--env"]
+    assert {"X=1", "OMP_PROC_BIND=false"} <= set(env)
 
 
 def test_run_guarded_kills_a_run_over_its_memory_limit(tmp_path):

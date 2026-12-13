@@ -250,7 +250,11 @@ def wrap_command(spec: RunSpec, argv: list[str], tools_cfg: dict) -> list[str]:
                 flags += ["-B", b]
         # EveryBeam finds its data via EVERYBEAM_DATADIR, else CONDA_PREFIX or
         # VIRTUAL_ENV, which apptainer passes in from the host: pin it to the image's.
-        for k, v in (ap.get("env") or {"EVERYBEAM_DATADIR": "/opt/everybeam/share/everybeam"}).items():
+        # OMP_PROC_BIND must not be true: OpenMP then pins the main thread to one CPU
+        # when it starts, and every thread started from it after that (DP3's, wgridder's,
+        # Radler's) inherits that one CPU. --env overrides what the image sets.
+        env = {**CONTAINER_ENV, **(ap.get("env") or {})}
+        for k, v in env.items():
             flags += ["--env", f"{k}={v}"]
         cmd = [ap.get("binary", "apptainer"), "exec", *flags, sif, *cmd]
     return cmd
@@ -312,6 +316,10 @@ def threads_for(spec: RunSpec, cluster: dict) -> int:
     dev = cluster.get(spec.device) or {}
     n = int(dev.get("host_threads") or available_cpus())
     return max(1, min(n, available_cpus()))
+
+
+# Set in every container run (config apptainer.env adds to or overrides these).
+CONTAINER_ENV = {"EVERYBEAM_DATADIR": "/opt/everybeam/share/everybeam", "OMP_PROC_BIND": "false"}
 
 
 def thread_env(n: int) -> dict:

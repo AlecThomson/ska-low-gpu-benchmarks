@@ -137,6 +137,13 @@ timesteps follow from them.
   its elements 0..n-1 and use the wrong patterns. The substation axes are
   measured with the `analytic` and `eep-grid` beams, which are the same for
   every element.
+- **Thread pinning (fixed 2026-12-13).** The `astron` image set
+  `OMP_PROC_BIND=true`. OpenMP then pins the process's main thread to one CPU
+  when it starts, and every thread started from it after that inherits that CPU:
+  DP3, wgridder and Radler ran on about one core whatever `numthreads`/`-j`
+  said (`cpu_percent` ~100%); only IDG's own OpenMP threads spread out. Every
+  container run now gets `OMP_PROC_BIND=false`, and results from before the fix
+  for runs in that image are re-run (`sksgpu mark --container astron --rerun`).
 - **WSClean threads.** `-j` is WSClean's whole thread budget, and with one
   image (one channel, Stokes I) the gridder gets all of it: wgridder and IDG
   both run with `-j` threads. `-parallel-gridding` would only split those threads
