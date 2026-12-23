@@ -54,6 +54,7 @@ def _dp3(cfg, point, ds) -> RunSpec:
         argv=argv,
         container="astron",
         dataset=ds.name,
+        stage_factor=2.0,  # the dataset + the copy it writes
         parser="dp3",
         setup=[["rm", "-rf", "{out}/sub.ms"]],
         validate={"kind": "exists", "paths": ["{out}/sub.ms/table.dat"]},
@@ -97,6 +98,7 @@ def _hyperdrive(cfg, point, ds, device, variant) -> RunSpec:
         argv=argv,
         container="hyperdrive",
         dataset=ds.name,
+        stage_factor=2.0,  # the dataset + the copy it writes
         variant=variant,
         parser="hyperdrive",
         setup=[["rm", "-rf", "{out}/sub.ms"]],

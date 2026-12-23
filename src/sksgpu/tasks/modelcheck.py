@@ -53,6 +53,7 @@ def specs(cfg, point: dict, ds, device_list: list[str]) -> list[RunSpec]:
             argv=argv,
             container="astron",
             dataset=ds.name,
+            stage_factor=2.0,  # the dataset + the copy it writes
             parser="dp3",
             setup=[["rm", "-rf", "{out}/model.ms"]],
             validate={

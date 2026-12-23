@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 import hashlib
 import json
 import logging
@@ -611,6 +612,12 @@ def run_plan(
         try:
             if dataset:
                 staged = stager.stage(dataset, max(s.stage_factor for s in todo))
+            # Outputs go where the data went: a dataset that didn't fit on the node's local
+            # disk went to the spill directory, and its runs' outputs (images, a written
+            # copy of the data) won't fit there either.
+            run_ctx = ctx
+            if staged is not None and stager.where.get(dataset, (None,))[0] == "scratch":
+                run_ctx = dataclasses.replace(ctx, work_dir=Path(staged).parent / "runs")
             for spec in todo:
                 on_record = None
                 if db is not None:
@@ -626,7 +633,7 @@ def run_plan(
 
                 records += execute(
                     spec,
-                    ctx,
+                    run_ctx,
                     placeholders(cfg, dataset, staged),
                     meta={
                         "axes": plan.axes.get(spec.run_id),

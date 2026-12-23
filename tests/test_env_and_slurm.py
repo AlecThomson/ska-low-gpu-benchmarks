@@ -443,3 +443,32 @@ def test_task_lines_and_script_ids():
     assert parse_task_lines("5_3|PENDING\n7|RUNNING\n5_[4-6]|PENDING\n") == {("5", 3): "PENDING"}
     assert script_run_ids("set -e\nids=(a1 b2 c3) && run") == ["a1", "b2", "c3"]
     assert script_run_ids("no array here") is None
+
+
+def test_outputs_follow_a_dataset_staged_on_the_spill_directory(cfg, env_dirs, tmp_path, monkeypatch):
+    from sksgpu import cli, runner, storage, store
+    from sksgpu.planner import build_plan
+
+    monkeypatch.setattr(cli, "results_dir", lambda c, t: tmp_path / "res")
+    monkeypatch.setattr(cli, "dataset_stamps", lambda c, s: {})
+    monkeypatch.setattr(store, "connect", lambda c: (_ for _ in ()).throw(OSError("no db")))
+    spill = tmp_path / "spill" / "123-d"
+
+    class Spilled:  # the dataset didn't fit on local disk
+        def __init__(self, *a, **k):
+            self.where = {}
+
+        def stage(self, name, factor):
+            self.where[name] = ("scratch", spill / f"{name}.ms")
+            return spill / f"{name}.ms"
+
+        def unstage(self, name):
+            pass
+
+    seen = []
+    monkeypatch.setattr(storage, "Stager", Spilled)
+    monkeypatch.setattr(runner, "execute", lambda spec, ctx, *a, **k: seen.append(ctx.work_dir) or [])
+    cfg = Config.load()
+    rid = next(s.run_id for s in build_plan(cfg, "S", device="cpu").specs if s.dataset)
+    cli.run_plan(cfg, "S", device="cpu", run_ids=[rid])
+    assert seen == [spill / "runs"]  # not the node's local disk
