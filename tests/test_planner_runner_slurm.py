@@ -545,7 +545,7 @@ def test_wsclean_runs_are_sized_and_keep_temporary_files_with_the_data(cfg, env_
         assert "-temp-dir {temp_dir}" in " ".join(sp.argv)
     # Predicts write a full copy of the data next to it.
     for sp in build_plan(cfg, "M").specs:
-        if sp.task in ("predict", "modelcheck"):
+        if sp.task in ("predict", "model"):
             assert sp.stage_factor == 2.0, sp.label()
 
 
