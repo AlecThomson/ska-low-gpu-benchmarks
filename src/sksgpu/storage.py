@@ -65,8 +65,13 @@ class Stager:
 
     def stage(self, dataset_name: str, factor: float = 1.0) -> Path:
         """A private copy of a dataset for a run that needs ``factor`` x its size (the
-        dataset plus its working files, e.g. WSClean's reordered copy and model): on the
-        node's local disk if that fits, else on the spill directory (shared scratch)."""
+        dataset plus its working files, e.g. WSClean's reordered copy and model).
+
+        Where it goes is set by size alone, so a run uses the same storage on every node:
+        local disk if it fits the local quota (``fast_quota_gb``), else the spill
+        directory (shared scratch). If it should fit but the node's disk is full (it's
+        shared with other jobs), it goes to the spill directory anyway, recorded as
+        "scratch-fallback" so the run can be repeated on local disk."""
         src = self.archive_path(dataset_name)
         if not self.enabled:
             return src
@@ -79,18 +84,25 @@ class Stager:
             self.where[dataset_name] = ("local", dst)
             return dst
         need = tree_size(src)
+        room = int(need * factor)
         floor = float(self.cfg.get("fast_min_free_gb", 20))
-        try:
-            check_space(self.fast, int(need * factor), float(self.cfg.get("fast_quota_gb", 100)), floor)
-            where = "local"
-        except StorageError as exc:
+        quota = float(self.cfg.get("fast_quota_gb", 100))
+        if room > quota * 1e9:
+            reason, where = f"needs {room / 1e9:.1f} GB, over the local quota of {quota:g} GB", "scratch"
+        else:
+            try:
+                check_space(self.fast, room, quota, floor)
+                reason, where = "", "local"
+            except StorageError as exc:  # the node's disk is full with other jobs' files
+                reason, where = str(exc), "scratch-fallback"
+        if where != "local":
             if not self.spill:
-                raise
+                raise StorageError(f"{dataset_name} {reason}, and no spill directory is set")
             unique = os.environ.get("SLURM_JOB_ID") or f"{os.getpid()}"
             root = self.spill / f"{unique}-{dataset_name}"
-            check_space(root, int(need * factor), float("inf"), floor)
-            log.warning("%s; staging on the spill directory %s instead", exc, root)
-            dst, where = root / f"{dataset_name}.ms", "scratch"
+            check_space(root, room, float("inf"), floor)
+            log.warning("%s: %s; staging on the spill directory %s", dataset_name, reason, root)
+            dst = root / f"{dataset_name}.ms"
         log.info("staging %s (%.2f GB) -> %s", src.name, need / 1e9, dst)
         tmp = dst.with_suffix(".ms.partial")
         if tmp.exists():
@@ -104,7 +116,7 @@ class Stager:
         if not self.enabled or self.dry_run:
             return
         where, dst = self.where.pop(dataset_name, ("local", self.fast / f"{dataset_name}.ms"))
-        target = dst.parent if where == "scratch" else dst  # the whole private spill directory
+        target = dst if where == "local" else dst.parent  # the whole private spill directory
         if target.exists():
             shutil.rmtree(target)
             log.info("unstaged %s", target)

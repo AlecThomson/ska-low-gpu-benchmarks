@@ -418,7 +418,7 @@ function runCard(r, title) {
   const kv = [['run', r.run_id], ['tool', r.variant==='gpu-node' ? r.tool+' (CPU tool on a GPU node)' : r.tool], ['wall (median)', fmt(r.wall_s)+' s'], ['spread (IQR)', r.measured_once ? 'measured once' : `${fmt(r.wall_q1)}–${fmt(r.wall_q3)} s over ${r.n_repeats} repeats`],
     ['peak memory', r.peak_rss_gb!=null ? fmt(r.peak_rss_gb)+' GB' : '–'], ['GPU utilisation', r.gpu_util_mean_pct!=null ? fmt(r.gpu_util_mean_pct)+' %' : '–'],
     ['GPU energy', r.gpu_energy_j!=null ? fmt(r.gpu_energy_j)+' J' : '–'], ['CPU energy', r.cpu_energy_j!=null ? fmt(r.cpu_energy_j)+' J' : '–'],
-    ['cores / GPUs', `${fmt(r.cores)} / ${fmt(r.gpus)}`], ['node', r.hostname], ['data on', r.staged_on==='scratch' ? 'shared scratch (did not fit on local disk)' : (r.staged_on || 'local disk')], ['CPU', r.cpu_model], ['GPU', r.gpu_model], ['code', r.code_commit], ['valid', r.valid==null ? 'not judged' : r.valid]];
+    ['cores / GPUs', `${fmt(r.cores)} / ${fmt(r.gpus)}`], ['node', r.hostname], ['data on', r.staged_on==='scratch' ? 'shared scratch (over the local quota)' : r.staged_on==='scratch-fallback' ? 'shared scratch (local disk was full)' : (r.staged_on || 'local disk')], ['CPU', r.cpu_model], ['GPU', r.gpu_model], ['code', r.code_commit], ['valid', r.valid==null ? 'not judged' : r.valid]];
   const st = Object.entries(r.stages||{}).map(([k,v]) => `<span class="chip">${esc(k)} ${esc(fmt(v))}</span>`).join(' ');
   return `<div><b>${title}</b><div class="kv">${kv.map(([k,v]) => `<span class="muted">${k}</span><span>${esc(v==null?'–':v)}</span>`).join('')}</div>${st ? '<div class="small" style="margin-top:6px">stages: '+st+'</div>' : ''}</div>`;
 }

@@ -44,6 +44,12 @@ timesteps follow from them.
   same sky-model components. The sky model is written in OSKAR, BBS and
   hyperdrive formats from one source list. Each file holds exactly N
   components, and hyperdrive's source veto is off so that it drops none.
+- **Same storage.** A run's data (and its outputs) goes on the node's local disk
+  if the dataset and its working files fit the local quota (`fast_quota_gb`),
+  else on shared scratch: set by size alone, so a run and its counterpart on the
+  other node type use the same storage. If a node's local disk is full with
+  other jobs' files, the run goes to shared scratch anyway and is recorded as
+  `scratch-fallback`; `sksgpu status` lists those so they can be re-run.
 - **Same models.** hyperbeam/hyperdrive and EveryBeam use matching beam models.
   The beam is evaluated at the same cadence: DP3's `beam_interval` against
   hyperdrive's knot spacing and once per timeblock. The solution interval,

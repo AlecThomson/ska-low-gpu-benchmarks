@@ -527,6 +527,13 @@ def test_a_run_too_big_for_local_disk_spills(tmp_path):
     assert st.where["d"][0] == "scratch" and path.parent.parent == spill and path.exists()
     st.unstage("d")
     assert not path.parent.exists()
+    # Fits the quota, but the local disk is full of other jobs' files: spills anyway,
+    # recorded as a fallback (so the run can be repeated on local disk).
+    (fast / "staged" / "other").write_bytes(b"x" * 2_000_000)
+    path = st.stage("d", factor=1.0)
+    assert st.where["d"][0] == "scratch-fallback" and path.parent.parent == spill
+    st.unstage("d")
+    assert not path.parent.exists()
     # No spill directory set (or its variables unset): too big is an error, as before.
     import pytest
 

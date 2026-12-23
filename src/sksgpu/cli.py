@@ -616,7 +616,7 @@ def run_plan(
             # disk went to the spill directory, and its runs' outputs (images, a written
             # copy of the data) won't fit there either.
             run_ctx = ctx
-            if staged is not None and stager.where.get(dataset, (None,))[0] == "scratch":
+            if staged is not None and stager.where.get(dataset, (None,))[0] not in (None, "local"):
                 run_ctx = dataclasses.replace(ctx, work_dir=Path(staged).parent / "runs")
             for spec in todo:
                 on_record = None
@@ -1170,6 +1170,22 @@ def status_text(
             out.append(f"  {rid}  {lbl[rid]}  {v['reason']}")
         if len(rerun) > 12:
             out.append(f"  ... {len(rerun) - 12} more")
+    # Done, but on shared scratch only because the node's local disk was full: their I/O
+    # isn't comparable with the same run on local disk elsewhere.
+    fell = [
+        rid
+        for rid, v in st.items()
+        if v["state"] == store.DONE and any(r.get("staged_on") == "scratch-fallback" for r in v["records"])
+    ]
+    if fell:
+        lbl = {sp.run_id: sp.label() for sp in specs}
+        out.append(
+            f"\non shared scratch because the node's local disk was full ({len(fell)}; to repeat them on"
+            f" local disk: `sksgpu mark --tier {tier} --rerun ID...`):"
+        )
+        out += [f"  {rid}  {lbl[rid]}" for rid in fell[:12]]
+        if len(fell) > 12:
+            out.append(f"  ... {len(fell) - 12} more")
     return "\n".join(out) + "\n", active, slurm_error
 
 
